@@ -12,11 +12,15 @@ import {
   RefreshCw,
   ShieldCheck,
   XCircle,
+  Headphones,
 } from 'lucide-react';
 import { UserOrderRecord } from '../types';
+import { api } from '../services/api';
 
 interface MyOrdersPageProps {
   onBack: () => void;
+  onOpenSupport?: () => void;
+  supportUrl?: string;
 }
 
 const STORAGE_KEY = 'flixvault_my_orders';
@@ -40,21 +44,23 @@ function saveOrdersToStorage(orders: UserOrderRecord[]) {
   }
 }
 
-export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
+export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({
+  onBack,
+  onOpenSupport,
+  supportUrl = 'https://t.me/Owner_helpbot',
+}) => {
   const [orders, setOrders] = useState<UserOrderRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [searchOrderId, setSearchOrderId] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
 
-  // Load orders from localStorage and refresh from server
   useEffect(() => {
     const localOrders = loadOrdersFromStorage();
     setOrders(localOrders);
     setLoading(false);
 
-    // Background refresh from server
     if (localOrders.length > 0) {
       refreshFromServer(localOrders);
     }
@@ -82,12 +88,13 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
           payableAmount: o.payableAmount,
           status: o.status,
           telegramInviteLink: o.telegramInviteLink,
+          matchedUtr: o.matchedUtr,
+          maskedUtr: o.maskedUtr,
           verifiedAt: o.verifiedAt,
           createdAt: o.createdAt,
           savedAt: Date.now(),
         }));
 
-        // Merge: keep any local orders not returned by server
         const serverIds = new Set(updated.map((o) => o.orderId));
         const stillLocal = localOrders.filter((o) => !serverIds.has(o.orderId));
         const merged = [...updated, ...stillLocal];
@@ -108,56 +115,70 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
     }
   };
 
-  const handleSearchByOrderId = async (e: React.FormEvent) => {
+  const handleSearchOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     setSearchError(null);
-    const cleanId = searchOrderId.trim().toUpperCase();
-    if (!cleanId) {
-      setSearchError('Please enter an Order ID');
+    const cleaned = searchQuery.trim();
+    if (!cleaned) {
+      setSearchError('Kripya Order ID ya 12-digit UTR number dalein.');
       return;
     }
 
-    if (orders.some((o) => o.orderId === cleanId)) {
-      setSearchError('This order is already in your list');
+    const is12DigitUtr = /^\d{12}$/.test(cleaned);
+    const normalizedId = cleaned.toUpperCase();
+
+    if (!is12DigitUtr && orders.some((o) => o.orderId === normalizedId)) {
+      setSearchError('Ye order pehle se aapki list mein maujood hai.');
       return;
     }
 
     setSearchLoading(true);
     try {
-      const res = await fetch('/api/orders/recover', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ orderIds: [cleanId] }),
-      });
+      let foundList: any[] = [];
 
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Could not find order');
+      if (is12DigitUtr) {
+        const lookupRes = await api.lookupOrders({ utr: cleaned });
+        foundList = lookupRes.orders || [];
+      } else {
+        const res = await fetch('/api/orders/recover', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ orderIds: [normalizedId] }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || 'Could not find order');
+        }
+        foundList = data.orders || [];
       }
 
-      if (!data.orders || data.orders.length === 0) {
-        throw new Error('No order found with this ID');
+      if (!foundList || foundList.length === 0) {
+        throw new Error('Is Order ID ya UTR se koi order nahi mila.');
       }
 
-      const found = data.orders[0];
-      const record: UserOrderRecord = {
+      const mapped: UserOrderRecord[] = foundList.map((found: any) => ({
         orderId: found.orderId,
         movieId: found.movieId,
         movieTitle: found.movieTitle,
         payableAmount: found.payableAmount,
         status: found.status,
         telegramInviteLink: found.telegramInviteLink,
+        matchedUtr: found.matchedUtr,
+        maskedUtr: found.maskedUtr,
         verifiedAt: found.verifiedAt,
         createdAt: found.createdAt,
         savedAt: Date.now(),
-      };
+      }));
 
-      const updated = [record, ...orders];
+      const existingIds = new Set(orders.map((o) => o.orderId));
+      const uniqueNew = mapped.filter((o) => !existingIds.has(o.orderId));
+      const updated = [...uniqueNew, ...orders];
+
       setOrders(updated);
       saveOrdersToStorage(updated);
-      setSearchOrderId('');
+      setSearchQuery('');
     } catch (err: any) {
-      setSearchError(err.message || 'Could not find order');
+      setSearchError(err.message || 'Order search karne mein dikkat aayi.');
     } finally {
       setSearchLoading(false);
     }
@@ -167,6 +188,14 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
     const updated = orders.filter((o) => o.orderId !== orderId);
     setOrders(updated);
     saveOrdersToStorage(updated);
+  };
+
+  const handleSupportClick = () => {
+    if (onOpenSupport) {
+      onOpenSupport();
+    } else if (supportUrl) {
+      window.open(supportUrl, '_blank', 'noopener,noreferrer');
+    }
   };
 
   const getStatusBadge = (status: string) => {
@@ -213,8 +242,8 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
 
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 space-y-6 text-left">
-      {/* Back button + Title */}
-      <div className="flex items-center justify-between gap-3">
+      {/* Back + Support + Refresh */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <button
           onClick={onBack}
           className="flex items-center gap-1.5 text-xs font-semibold text-zinc-400 hover:text-white transition-colors cursor-pointer px-3 py-2 rounded-lg hover:bg-purple-950/40"
@@ -223,15 +252,27 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
           <span>Back to Home</span>
         </button>
 
-        <button
-          onClick={handleManualRefresh}
-          disabled={refreshing || orders.length === 0}
-          className="flex items-center gap-1.5 text-xs font-semibold text-zinc-400 hover:text-white transition-colors cursor-pointer px-3 py-2 rounded-lg hover:bg-purple-950/40 disabled:opacity-40"
-          title="Refresh order status"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-purple-400' : ''}`} />
-          <span>{refreshing ? 'Refreshing...' : 'Refresh'}</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleSupportClick}
+            className="flex items-center gap-1.5 text-xs font-semibold text-emerald-200 hover:text-white bg-emerald-950/40 hover:bg-emerald-900/50 border border-emerald-700/40 transition-colors cursor-pointer px-3 py-2 rounded-lg"
+          >
+            <Headphones className="w-3.5 h-3.5 text-emerald-300" />
+            <span>Support Team</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleManualRefresh}
+            disabled={refreshing || orders.length === 0}
+            className="flex items-center gap-1.5 text-xs font-semibold text-zinc-400 hover:text-white transition-colors cursor-pointer px-3 py-2 rounded-lg hover:bg-purple-950/40 disabled:opacity-40"
+            title="Refresh order status"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-purple-400' : ''}`} />
+            <span>{refreshing ? 'Refreshing...' : 'Refresh'}</span>
+          </button>
+        </div>
       </div>
 
       {/* Header */}
@@ -244,25 +285,27 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
           My Orders
         </h1>
         <p className="text-xs sm:text-sm text-zinc-400">
-          All your purchased movies are saved here. Click any verified order to re-open its Telegram channel link.
+          Aapke purchased movies yahin save rehte hain. Verified order par click karke Telegram channel link dobara khol sakte hain.
         </p>
       </div>
 
-      {/* Search by Order ID */}
+      {/* Search by Order ID or 12-digit UTR */}
       <div className="p-4 rounded-xl bg-[#0e0a19] border border-purple-950/60 space-y-3">
         <div className="flex items-center gap-2">
           <ShieldCheck className="w-4 h-4 text-emerald-400" />
-          <span className="text-xs font-semibold text-white">Recover an order by Order ID</span>
+          <span className="text-xs font-semibold text-white">
+            Recover Order by Order ID or 12-Digit UTR
+          </span>
         </div>
-        <form onSubmit={handleSearchByOrderId} className="flex flex-col sm:flex-row gap-2">
+        <form onSubmit={handleSearchOrder} className="flex flex-col sm:flex-row gap-2">
           <input
             type="text"
-            value={searchOrderId}
+            value={searchQuery}
             onChange={(e) => {
-              setSearchOrderId(e.target.value);
+              setSearchQuery(e.target.value);
               if (searchError) setSearchError(null);
             }}
-            placeholder="e.g. FLX-MV9HMH-LKXM"
+            placeholder="Order ID (e.g. FLX-...) ya 12-digit UTR dalein"
             className="flex-1 px-3 py-2.5 bg-[#140f24] border border-purple-950/70 focus:border-purple-500 rounded-xl text-xs sm:text-sm text-white placeholder-zinc-500 font-mono focus:outline-none"
           />
           <button
@@ -304,14 +347,23 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
             No Orders Yet
           </h3>
           <p className="text-xs text-zinc-400 max-w-sm mx-auto leading-relaxed">
-            You haven&apos;t purchased any movies yet. Buy one to see it here for future access.
+            Aapne abhi tak koi order nahi kiya hai. Koi movie buy karne ke baad woh yahin dikhegi.
           </p>
-          <button
-            onClick={onBack}
-            className="mt-2 px-4 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-violet-700 hover:from-purple-500 hover:to-violet-600 text-white text-xs font-semibold cursor-pointer transition-colors"
-          >
-            Browse Movies
-          </button>
+          <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
+            <button
+              onClick={onBack}
+              className="px-4 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-violet-700 hover:from-purple-500 hover:to-violet-600 text-white text-xs font-semibold cursor-pointer transition-colors"
+            >
+              Browse Movies
+            </button>
+            <button
+              type="button"
+              onClick={handleSupportClick}
+              className="px-4 py-2 rounded-xl bg-emerald-950/60 hover:bg-emerald-900/60 border border-emerald-700/50 text-emerald-200 text-xs font-semibold cursor-pointer transition-colors"
+            >
+              Support Team
+            </button>
+          </div>
         </div>
       ) : (
         <div className="space-y-3">
@@ -344,6 +396,12 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
                       <span className="text-white font-bold">
                         ₹{order.payableAmount.toFixed(2)}
                       </span>
+                      {order.maskedUtr && (
+                        <>
+                          <span>·</span>
+                          <span>UTR: {order.maskedUtr}</span>
+                        </>
+                      )}
                       {order.verifiedAt && (
                         <>
                           <span>·</span>
@@ -392,7 +450,6 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
         </div>
       )}
 
-      {/* Footer hint */}
       {orders.length > 0 && (
         <div className="p-3.5 rounded-xl bg-purple-950/20 border border-purple-900/40 text-[11px] text-zinc-400 leading-relaxed text-center">
           💾 Ye orders tumhare browser mein save rehte hain. Same browser se wapas aaoge toh list yahin milegi.
