@@ -19,6 +19,7 @@ import { SplashScreen } from './components/SplashScreen';
 import { MoviePosterArt } from './components/MoviePosterArt';
 
 const LOCAL_FALLBACK_MOVIES: Movie[] = [];
+const DEFAULT_SUPPORT_URL = 'https://t.me/Owner_helpbot';
 
 export default function App() {
   const [showSplash, setShowSplash] = useState(true);
@@ -27,6 +28,7 @@ export default function App() {
   const [telegramConfig, setTelegramConfig] = useState<TelegramConfig>(INITIAL_TELEGRAM_CONFIG);
   const [announcement, setAnnouncement] = useState<string | undefined>(undefined);
   const [announcementEnabled, setAnnouncementEnabled] = useState(true);
+  const [supportUrl, setSupportUrl] = useState<string>(DEFAULT_SUPPORT_URL);
   const [storageSource, setStorageSource] = useState<string>('loading');
   const [dbStatus, setDbStatus] = useState<any>(null);
 
@@ -52,18 +54,20 @@ export default function App() {
 
   const navigateTo = useCallback((route: string) => {
     window.location.hash = route;
+    setCurrentRoute(route);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
-  // LOAD STOREFRONT
+  // LOAD STOREFRONT & PUBLIC SETTINGS
   const loadPublicStorefront = useCallback(async () => {
     const fetchWithRetry = async (attempt: number): Promise<any> => {
       try {
-        const [moviesRes, healthRes] = await Promise.all([
+        const [moviesRes, healthRes, settingsRes] = await Promise.all([
           api.getPublicMovies(),
           api.checkHealth(),
+          api.getPublicSettings().catch(() => null),
         ]);
-        return { moviesRes, healthRes };
+        return { moviesRes, healthRes, settingsRes };
       } catch (err) {
         if (attempt < 3) {
           await new Promise((r) => setTimeout(r, 1500));
@@ -74,14 +78,20 @@ export default function App() {
     };
 
     try {
-      const { moviesRes, healthRes } = await fetchWithRetry(1);
+      const { moviesRes, healthRes, settingsRes } = await fetchWithRetry(1);
 
       if (moviesRes?.movies) {
         setMovies((prev) => (moviesRes.movies.length > 0 ? moviesRes.movies : prev));
         setStorageSource(moviesRes.storage || 'mongodb');
       }
       if (healthRes?.database) setDbStatus(healthRes.database);
-    } catch (err: any) {
+
+      const configuredSupport =
+        settingsRes?.supportUrl || settingsRes?.upiConfig?.supportUrl;
+      if (typeof configuredSupport === 'string' && configuredSupport.trim()) {
+        setSupportUrl(configuredSupport.trim());
+      }
+    } catch {
       console.warn('[FlixVault] Server unavailable after retries');
       setMovies((prev) => (prev.length > 0 ? prev : LOCAL_FALLBACK_MOVIES));
       setStorageSource('offline');
@@ -147,6 +157,17 @@ export default function App() {
     },
     [currentRoute, navigateTo]
   );
+
+  const handleOpenSupport = useCallback(() => {
+    if (supportUrl && /^https?:\/\//i.test(supportUrl)) {
+      window.open(supportUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    setInfoModalContent({
+      title: 'Support Team',
+      type: 'contact',
+    });
+  }, [supportUrl]);
 
   const handleAddMovie = async (newMovie: Movie) => {
     try {
@@ -267,12 +288,18 @@ export default function App() {
           onNavigate={handleNavigate}
           onOpenAdminAccess={handleOpenAdminAccess}
           onOpenMyOrders={() => navigateTo('/my-orders')}
+          onOpenSupport={handleOpenSupport}
+          supportUrl={supportUrl}
           announcementText={announcement}
           announcementEnabled={announcementEnabled}
         />
 
         <main className="flex-1">
-          <MyOrdersPage onBack={() => navigateTo('/')} />
+          <MyOrdersPage
+            onBack={() => navigateTo('/')}
+            onOpenSupport={handleOpenSupport}
+            supportUrl={supportUrl}
+          />
         </main>
 
         <Footer
@@ -297,6 +324,8 @@ export default function App() {
         onNavigate={handleNavigate}
         onOpenAdminAccess={handleOpenAdminAccess}
         onOpenMyOrders={() => navigateTo('/my-orders')}
+        onOpenSupport={handleOpenSupport}
+        supportUrl={supportUrl}
         announcementText={announcement}
         announcementEnabled={announcementEnabled}
       />
@@ -323,8 +352,6 @@ export default function App() {
         {secondaryMovies.length > 0 && (
           <div className="w-full py-8 sm:py-12 bg-[#08070d]">
             <div className="max-w-6xl mx-auto px-3 sm:px-6">
-              
-              {/* Heading */}
               <div className="mb-5 sm:mb-6 px-1">
                 <h2 className="text-xl sm:text-2xl font-bold text-white font-['Outfit']">
                   Premium Releases
@@ -334,7 +361,6 @@ export default function App() {
                 </p>
               </div>
 
-              {/* Grid: 2 mobile, 3 tablet, 4 desktop, 5 XL — LANDSCAPE posters */}
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
                 {secondaryMovies.map((movie) => (
                   <button
@@ -342,7 +368,6 @@ export default function App() {
                     onClick={() => setDetailsMovie(movie)}
                     className="group relative rounded-xl overflow-hidden bg-[#0c0915] border border-purple-950/60 hover:border-purple-600/70 transition-all duration-300 hover:shadow-lg hover:shadow-purple-950/50 text-left cursor-pointer flex flex-col"
                   >
-                    {/* Poster Container — LANDSCAPE 16:9 */}
                     <div className="relative w-full aspect-video overflow-hidden bg-black">
                       <MoviePosterArt
                         movie={movie}
@@ -350,17 +375,14 @@ export default function App() {
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                       />
 
-                      {/* Dark gradient at bottom for readability */}
                       <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-transparent opacity-90 pointer-events-none" />
 
-                      {/* Resolution Badge (Top Right) */}
                       <div className="absolute top-1.5 right-1.5 sm:top-2 sm:right-2">
                         <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-black/70 backdrop-blur-sm border border-purple-500/30 text-purple-200">
                           {movie.resolution}
                         </span>
                       </div>
 
-                      {/* Rating & Price on Poster (Bottom) */}
                       <div className="absolute bottom-1.5 left-1.5 right-1.5 sm:bottom-2 sm:left-2 sm:right-2 flex items-center justify-between">
                         <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-purple-600 text-white shadow-md">
                           {movie.priceSample}
@@ -371,7 +393,6 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Title below poster */}
                     <div className="p-2 sm:p-2.5 bg-[#0c0915]">
                       <h3 className="text-[11px] sm:text-xs font-bold text-white truncate leading-tight font-['Outfit'] group-hover:text-purple-300 transition-colors">
                         {movie.title}
@@ -394,6 +415,9 @@ export default function App() {
       <PurchaseModal
         movie={purchaseMovie}
         onClose={() => setPurchaseMovie(null)}
+        onOpenMyOrders={() => navigateTo('/my-orders')}
+        onOpenSupport={handleOpenSupport}
+        supportUrl={supportUrl}
       />
 
       <MovieDetailsModal
