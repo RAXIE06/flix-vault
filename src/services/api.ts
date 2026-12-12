@@ -9,6 +9,9 @@ import {
   DiagnosticEmailSummary,
   PaymentVerificationScanResponse,
   PosterUploadResponse,
+  ManualUtrSubmissionRequest,
+  ManualUtrSubmissionResponse,
+  AnalyticsSummary,
 } from '../types';
 
 const TOKEN_KEY = 'flixvault_admin_token';
@@ -85,7 +88,14 @@ export const api = {
     return parseResponse(res, 'Failed to load movies');
   },
 
-  async getPublicSettings(): Promise<{ featuredMovieId: string; storefrontMaxTitles: number; upiConfig?: any }> {
+  async getPublicSettings(): Promise<{
+    featuredMovieId: string;
+    storefrontMaxTitles: number;
+    upiConfig?: Partial<UpiConfig>;
+    supportUrl?: string;
+    supportLabel?: string;
+    howToBuySteps?: string[];
+  }> {
     const res = await fetch('/api/settings', { credentials: 'include' });
     return parseResponse(res, 'Failed to load storefront settings');
   },
@@ -95,13 +105,16 @@ export const api = {
     return parseResponse(res, 'Health check failed');
   },
 
-  // ========== UPI ORDERS ==========
-  async createUpiOrder(movieId: string): Promise<{ success: boolean; order: UpiPaymentOrder }> {
+  // ========== UPI ORDERS & MANUAL UTR ==========
+  async createUpiOrder(
+    movieId: string,
+    qrProvider?: string
+  ): Promise<{ success: boolean; order: UpiPaymentOrder }> {
     const res = await fetch('/api/orders/create', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
-      body: JSON.stringify({ movieId }),
+      body: JSON.stringify({ movieId, qrProvider }),
     });
     return parseResponse(res, 'Failed to generate UPI payment order');
   },
@@ -111,6 +124,32 @@ export const api = {
       credentials: 'include',
     });
     return parseResponse(res, 'Failed to retrieve order status');
+  },
+
+  async submitOrderUtr(
+    payload: ManualUtrSubmissionRequest
+  ): Promise<ManualUtrSubmissionResponse> {
+    const res = await fetch('/api/orders/submit-utr', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(payload),
+    });
+    return parseResponse(res, 'Failed to submit UTR');
+  },
+
+  async lookupOrders(query: {
+    orderId?: string;
+    utr?: string;
+    email?: string;
+  }): Promise<{ success: boolean; orders: UpiPaymentOrder[] }> {
+    const res = await fetch('/api/orders/lookup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(query),
+    });
+    return parseResponse(res, 'Failed to find orders');
   },
 
   // ========== ADMIN AUTH ==========
@@ -226,10 +265,15 @@ export const api = {
     return data.settings;
   },
 
-  // ========== ADMIN ORDERS ==========
+  // ========== ADMIN ORDERS & ANALYTICS ==========
   async getAdminOrders(): Promise<{ orders: UpiPaymentOrder[]; count: number }> {
     const res = await fetchWithAuth('/api/admin/orders');
     return parseResponse(res, 'Failed to load orders');
+  },
+
+  async getAnalyticsSummary(): Promise<AnalyticsSummary> {
+    const res = await fetchWithAuth('/api/admin/analytics');
+    return parseResponse(res, 'Failed to load analytics');
   },
 
   // ========== UPI CONFIG ==========
@@ -238,7 +282,9 @@ export const api = {
     return parseResponse(res, 'Failed to load UPI configuration');
   },
 
-  async updateUpiConfig(upiConfig: Partial<UpiConfig>): Promise<{ success: boolean; upiConfig: UpiConfig }> {
+  async updateUpiConfig(
+    upiConfig: Partial<UpiConfig>
+  ): Promise<{ success: boolean; upiConfig: UpiConfig }> {
     const res = await fetchWithAuth('/api/admin/upi-config', {
       method: 'PUT',
       body: JSON.stringify(upiConfig),
@@ -344,7 +390,6 @@ export const api = {
     posterUrl: string;
     message: string;
   }> {
-    // Convert file to base64 data URL
     const imageBase64 = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result));
