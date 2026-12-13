@@ -4,7 +4,6 @@ import {
   QrCode,
   Copy,
   Check,
-  ShieldAlert,
   Loader2,
   ExternalLink,
   ChevronDown,
@@ -12,11 +11,13 @@ import {
   Code2,
   AlertCircle,
   Send,
-  Clock,
   Download,
+  HelpCircle,
+  KeyRound,
+  LifeBuoy,
 } from 'lucide-react';
 import QRCode from 'qrcode';
-import { Movie, UpiPaymentOrder, UserOrderRecord } from '../types';
+import { Movie, UpiPaymentOrder, UserOrderRecord, UpiQrOption } from '../types';
 import { api } from '../services/api';
 
 interface PurchaseModalProps {
@@ -24,8 +25,13 @@ interface PurchaseModalProps {
   onClose: () => void;
 }
 
-const VERIFY_MAX_SECONDS = 300;
 const RECOVERY_STORAGE_KEY = 'flixvault_my_orders';
+
+const DEFAULT_QR_OPTIONS: UpiQrOption[] = [
+  { id: 'slice', label: 'Slice QR', upiVpa: '', payeeName: 'FlixVault Cinema', enabled: true },
+  { id: 'fampay', label: 'FamPay QR', upiVpa: '', payeeName: 'FlixVault Cinema', enabled: true },
+  { id: 'bhim', label: 'BHIM QR', upiVpa: '', payeeName: 'FlixVault Cinema', enabled: true },
+];
 
 function saveOrderToLocalStorage(order: UpiPaymentOrder) {
   try {
@@ -55,14 +61,38 @@ function saveOrderToLocalStorage(order: UpiPaymentOrder) {
 
 export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) => {
   const [order, setOrder] = useState<UpiPaymentOrder | null>(null);
+  const [qrOptions, setQrOptions] = useState<UpiQrOption[]>(DEFAULT_QR_OPTIONS);
+  const [selectedQrId, setSelectedQrId] = useState<string>('slice');
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [switchingQr, setSwitchingQr] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedVpa, setCopiedVpa] = useState(false);
   const [copiedAmount, setCopiedAmount] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
-  const [secondsElapsed, setSecondsElapsed] = useState(0);
+  const [showHowToBuy, setShowHowToBuy] = useState(false);
   const [qrHint, setQrHint] = useState<string | null>(null);
+
+  // Manual UTR state
+  const [utrInput, setUtrInput] = useState('');
+  const [verifyingUtr, setVerifyingUtr] = useState(false);
+  const [utrError, setUtrError] = useState<string | null>(null);
+  const [utrSuccessMsg, setUtrSuccessMsg] = useState<string | null>(null);
+
+  const renderQrFromOrder = async (targetOrder: UpiPaymentOrder, activeQr?: UpiQrOption) => {
+    if (activeQr?.qrImageUrl) {
+      setQrDataUrl(activeQr.qrImageUrl);
+      return;
+    }
+
+    const qrUrl = await QRCode.toDataURL(targetOrder.upiPaymentUri, {
+      width: 320,
+      margin: 4,
+      color: { dark: '#000000', light: '#ffffff' },
+      errorCorrectionLevel: 'M',
+    });
+    setQrDataUrl(qrUrl);
+  };
 
   // Initial order creation
   useEffect(() => {
@@ -73,28 +103,54 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
         setOrder(null);
         setQrDataUrl(null);
         setError(null);
+        setUtrInput('');
+        setUtrError(null);
+        setUtrSuccessMsg(null);
         return;
       }
 
       setLoading(true);
       setError(null);
+      setUtrInput('');
+      setUtrError(null);
+      setUtrSuccessMsg(null);
 
       try {
-        const res = await api.createUpiOrder(movie.id);
+        let initialQrId: string | undefined;
+        try {
+          const settingsRes = await api.getPublicSettings();
+          const configuredOptions = settingsRes?.upiConfig?.qrOptions;
+          if (Array.isArray(configuredOptions) && configuredOptions.length > 0) {
+            const activeOpts = configuredOptions.filter((q) => q.enabled !== false);
+            if (activeOpts.length > 0 && isMounted) {
+              setQrOptions(activeOpts);
+              initialQrId = activeOpts[0].id;
+              setSelectedQrId(activeOpts[0].id);
+            }
+          }
+        } catch {
+          // Fallback to backend default option
+        }
 
+        const res = await api.createUpiOrder(movie.id, initialQrId);
         if (!isMounted) return;
-        setOrder(res.order);
-        saveOrderToLocalStorage(res.order);
 
-        const qrUrl = await QRCode.toDataURL(res.order.upiPaymentUri, {
-          width: 320,
-          margin: 4,
-          color: { dark: '#000000', light: '#ffffff' },
-          errorCorrectionLevel: 'M',
-        });
+        const createdOrder = res.order;
+        const resolvedOptions =
+          Array.isArray(createdOrder.qrOptions) && createdOrder.qrOptions.length > 0
+            ? createdOrder.qrOptions.filter((q) => q.enabled !== false)
+            : DEFAULT_QR_OPTIONS;
+
+        setQrOptions(resolvedOptions);
+        const activeId = createdOrder.selectedQrId || resolvedOptions[0]?.id || 'slice';
+        setSelectedQrId(activeId);
+        setOrder(createdOrder);
+        saveOrderToLocalStorage(createdOrder);
+
+        const activeQrObj = resolvedOptions.find((q) => q.id === activeId);
+        await renderQrFromOrder(createdOrder, activeQrObj);
 
         if (isMounted) {
-          setQrDataUrl(qrUrl);
           setLoading(false);
         }
       } catch (err: any) {
@@ -112,46 +168,6 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
     };
   }, [movie]);
 
-  // Auto-poll order status every 8 seconds
-  useEffect(() => {
-    if (!order || order.status === 'verified' || order.status === 'expired') return;
-
-    const orderId = order.orderId;
-
-    const interval = setInterval(async () => {
-      try {
-        const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`);
-        if (!res.ok) return;
-        const updated = await res.json();
-
-        if (updated.status !== order.status) {
-          setOrder(updated);
-          saveOrderToLocalStorage(updated);
-        }
-      } catch (err) {
-        // Silent fail
-      }
-    }, 8000);
-
-    return () => clearInterval(interval);
-  }, [order]);
-
-  // Live verification timer
-  useEffect(() => {
-    if (!order || order.status !== 'pending') return;
-
-    const startTime = new Date(order.createdAt || Date.now()).getTime();
-
-    const tick = () => {
-      const elapsed = Math.floor((Date.now() - startTime) / 1000);
-      setSecondsElapsed(Math.max(0, elapsed));
-    };
-
-    tick();
-    const interval = setInterval(tick, 1000);
-    return () => clearInterval(interval);
-  }, [order]);
-
   // ESC handler
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -162,6 +178,29 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
   }, [movie, onClose]);
 
   if (!movie) return null;
+
+  const handleSelectQrOption = async (qrOption: UpiQrOption) => {
+    if (!movie || switchingQr || order?.status === 'verified') return;
+    setSelectedQrId(qrOption.id);
+    setQrHint(null);
+    setUtrError(null);
+
+    if (qrOption.qrImageUrl) {
+      setQrDataUrl(qrOption.qrImageUrl);
+    }
+
+    setSwitchingQr(true);
+    try {
+      const res = await api.createUpiOrder(movie.id, qrOption.id);
+      setOrder(res.order);
+      saveOrderToLocalStorage(res.order);
+      await renderQrFromOrder(res.order, qrOption);
+    } catch (err: any) {
+      setUtrError(err.message || 'Could not switch UPI QR option.');
+    } finally {
+      setSwitchingQr(false);
+    }
+  };
 
   const handleCopyVpa = () => {
     if (order?.upiVpa) {
@@ -179,15 +218,12 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
     }
   };
 
-  // ============================================================
-  // ✅ DOWNLOAD QR — saves QR image to device
-  // ============================================================
   const handleDownloadQr = () => {
     if (!qrDataUrl || !order) return;
     try {
       const link = document.createElement('a');
       link.href = qrDataUrl;
-      link.download = `FlixVault-${order.orderId}-UPI-QR.png`;
+      link.download = `FlixVault-${order.orderId}-${selectedQrId.toUpperCase()}-QR.png`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -199,30 +235,45 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
     }
   };
 
-  // Timer-derived values
-  const remaining = Math.max(0, VERIFY_MAX_SECONDS - secondsElapsed);
-  const mm = Math.floor(remaining / 60);
-  const ss = String(remaining % 60).padStart(2, '0');
-  const isTimedOut = remaining === 0;
+  const handleVerifyUtrSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!order || verifyingUtr) return;
 
-  const getTimerMessage = () => {
-    if (secondsElapsed < 15) {
-      return '💡 Payment करते ही link automatically यहाँ appear होगा। कृपया wait करें...';
+    const cleanedUtr = utrInput.replace(/\D/g, '').trim();
+    setUtrError(null);
+    setUtrSuccessMsg(null);
+
+    if (!/^\d{12}$/.test(cleanedUtr)) {
+      setUtrError('Kripya sahi 12-digit UPI UTR number enter karein.');
+      return;
     }
-    if (secondsElapsed < 60) {
-      return '🔍 FamApp alert से payment match कर रहे हैं... Usually 30-60 seconds लगते हैं।';
+
+    setVerifyingUtr(true);
+    try {
+      const response = await api.verifyOrderUtr(order.orderId, cleanedUtr);
+
+      if (response.verified && response.order) {
+        const verifiedOrder: UpiPaymentOrder = {
+          ...order,
+          ...response.order,
+          status: 'verified',
+          telegramInviteLink: response.telegramInviteLink || response.order.telegramInviteLink,
+        };
+        setOrder(verifiedOrder);
+        saveOrderToLocalStorage(verifiedOrder);
+        setUtrSuccessMsg(response.message || 'Payment verify ho gaya! Aapka link taiyar hai.');
+      } else {
+        setUtrError(response.message || 'UTR match nahi hua. Kripya dubara check karein.');
+      }
+    } catch (err: any) {
+      setUtrError(err.message || 'UTR verification mein error aaya. Kripya dubara try karein.');
+    } finally {
+      setVerifyingUtr(false);
     }
-    if (secondsElapsed < 150) {
-      return '⏳ Almost there! आपका payment verify हो रहा है...';
-    }
-    if (secondsElapsed < 240) {
-      return '🔔 Final check चल रही है... Link कुछ seconds में आ जाएगा।';
-    }
-    if (secondsElapsed < 300) {
-      return '⏱️ Almost done! बस थोड़ा और wait करें...';
-    }
-    return '✋ थोड़ा ज़्यादा time लग रहा है। अगर payment हो गया है तो link कुछ देर में आ जाएगा। Problem हो तो Support से बात करें।';
   };
+
+  const activeQrLabel =
+    qrOptions.find((q) => q.id === selectedQrId)?.label || 'UPI QR';
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
@@ -238,25 +289,65 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
           <X className="w-5 h-5" />
         </button>
 
-        <div className="flex items-center gap-2.5 mb-4">
+        {/* Header */}
+        <div className="flex items-center gap-2.5 mb-3">
           <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-purple-600 to-violet-800 flex items-center justify-center shadow-md text-white">
             <QrCode className="w-4 h-4" />
           </div>
           <div>
             <span className="text-[10px] uppercase font-mono tracking-wider text-purple-400 font-semibold block">
-              UPI Pay-Per-Movie Checkout
+              Fixed UPI + Manual UTR Checkout
             </span>
             <h2 className="text-lg sm:text-xl font-bold text-white font-['Outfit']">
-              {order?.status === 'verified' ? 'Purchase Complete' : 'Scan UPI QR to Buy'}
+              {order?.status === 'verified' ? 'Purchase Complete' : 'Pay & Verify UTR'}
             </h2>
           </div>
         </div>
+
+        {/* Quick Actions: Buy Kaise Karein Guide + Support Team */}
+        <div className="flex flex-wrap items-center gap-2 mb-4">
+          <button
+            type="button"
+            onClick={() => setShowHowToBuy((prev) => !prev)}
+            className="flex-1 min-w-[140px] py-2 px-3 rounded-xl bg-[#160f29] hover:bg-purple-950/70 border border-purple-800/50 text-purple-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <HelpCircle className="w-3.5 h-3.5 text-purple-400" />
+            <span>Buy Kaise Karein?</span>
+            {showHowToBuy ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </button>
+
+          <a
+            href="https://t.me/Owner_helpbot"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="py-2 px-3 rounded-xl bg-emerald-950/50 hover:bg-emerald-900/60 border border-emerald-700/50 text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
+          >
+            <LifeBuoy className="w-3.5 h-3.5" />
+            <span>Support Team</span>
+          </a>
+        </div>
+
+        {/* "Buy Kaise Karein" Step-by-Step Guide */}
+        {showHowToBuy && (
+          <div className="mb-4 p-3.5 rounded-xl bg-[#140d26] border border-purple-800/50 text-xs text-zinc-300 space-y-2">
+            <div className="font-bold text-purple-300 text-xs flex items-center gap-1.5">
+              <HelpCircle className="w-3.5 h-3.5" />
+              <span>Buy Kaise Karein — Simple Steps</span>
+            </div>
+            <ol className="list-decimal list-inside space-y-1 text-[11px] text-zinc-300 leading-relaxed">
+              <li>Apni pasand ka QR select karein (<strong>Slice QR</strong>, <strong>FamPay QR</strong>, ya <strong>BHIM QR</strong>) aur QR scan ya download karke <strong>exact fixed amount</strong> pay karein.</li>
+              <li>Payment successful hone ke baad UPI app se <strong>12-digit UTR / Ref No.</strong> copy karein.</li>
+              <li>Neeche <strong>UTR Number</strong> box mein paste karke <strong>Verify UTR</strong> par click karein.</li>
+              <li>Email alert se UTR match hote hi turant <strong>One-Time Telegram Link</strong> mil jayega (har UTR sirf ek order ke liye valid hai).</li>
+            </ol>
+          </div>
+        )}
 
         {loading && (
           <div className="py-16 text-center space-y-3">
             <Loader2 className="w-8 h-8 text-purple-500 animate-spin mx-auto" />
             <p className="text-xs text-zinc-300 font-mono">
-              Generating unique UPI payment order on backend...
+              Generating fixed-amount UPI payment order...
             </p>
           </div>
         )}
@@ -289,8 +380,14 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
                   <span>Payment Verified!</span>
                 </div>
 
+                {utrSuccessMsg && (
+                  <p className="text-xs text-emerald-200 bg-emerald-950/60 border border-emerald-800/50 rounded-lg p-2">
+                    {utrSuccessMsg}
+                  </p>
+                )}
+
                 <p className="text-xs text-emerald-200/90 leading-relaxed">
-                  Thank you! Your payment of <strong className="text-white">₹{order.payableAmount.toFixed(2)}</strong> has been verified.
+                  Thank you! Your payment of <strong className="text-white">₹{Number(order.payableAmount).toFixed(2)}</strong> has been verified.
                   Click below to join your exclusive Telegram channel.
                 </p>
 
@@ -311,7 +408,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
               </div>
             )}
 
-            {/* PENDING STATE */}
+            {/* PENDING / AWAITING MANUAL UTR STATE */}
             {order.status !== 'verified' && (
               <>
                 <div className="p-3 rounded-xl bg-[#130d22] border border-purple-950/60 flex items-center justify-between text-xs">
@@ -326,34 +423,69 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
                   <div className="text-right shrink-0">
                     <span className="text-[10px] text-zinc-500 block uppercase font-mono">Status</span>
                     <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-amber-950/60 border border-amber-800/50 text-amber-300 font-semibold">
-                      Awaiting Payment
+                      {order.status === 'expired' ? 'Expired' : 'Enter UTR'}
                     </span>
                   </div>
                 </div>
 
-                <div className="p-4 rounded-2xl bg-gradient-to-b from-[#160f29] to-[#0c0816] border border-purple-900/50 flex flex-col items-center text-center">
+                {/* Multiple UPI QR Selector (Slice, FamPay, BHIM) */}
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-mono uppercase tracking-wider text-purple-300 block">
+                    Select UPI QR Option
+                  </span>
+                  <div className="grid grid-cols-3 gap-2">
+                    {qrOptions.map((qr) => {
+                      const isSelected = qr.id === selectedQrId;
+                      return (
+                        <button
+                          key={qr.id}
+                          type="button"
+                          disabled={switchingQr}
+                          onClick={() => handleSelectQrOption(qr)}
+                          className={`py-2 px-2.5 rounded-xl text-xs font-bold border transition-all cursor-pointer truncate ${
+                            isSelected
+                              ? 'bg-purple-600/30 border-purple-400 text-white shadow-sm shadow-purple-900'
+                              : 'bg-[#130d22] border-purple-950/80 text-zinc-400 hover:text-white hover:border-purple-800'
+                          }`}
+                        >
+                          {qr.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* QR & Fixed Amount Card */}
+                <div className="p-4 rounded-2xl bg-gradient-to-b from-[#160f29] to-[#0c0816] border border-purple-900/50 flex flex-col items-center text-center relative">
+                  {switchingQr && (
+                    <div className="absolute inset-0 z-10 rounded-2xl bg-black/70 backdrop-blur-xs flex items-center justify-center">
+                      <Loader2 className="w-6 h-6 text-purple-400 animate-spin" />
+                    </div>
+                  )}
+
                   {qrDataUrl && (
                     <div className="p-4 bg-white rounded-2xl shadow-xl shadow-purple-950/80 mb-3 border border-purple-300/40 flex flex-col items-center">
                       <img
                         src={qrDataUrl}
-                        alt={`UPI QR Code for ${order.movieTitle}`}
+                        alt={`${activeQrLabel} for ${order.movieTitle}`}
                         className="w-48 h-48 sm:w-52 sm:h-52 object-contain"
                       />
-                      <div className="text-[10px] text-zinc-600 font-mono text-center mt-1">
-                        Scan with any UPI App
+                      <div className="text-[10px] text-zinc-700 font-semibold font-mono text-center mt-1">
+                        {activeQrLabel} · Scan with any UPI App
                       </div>
                     </div>
                   )}
 
                   <div className="space-y-0.5 mb-2">
                     <span className="text-[11px] text-zinc-400 block font-medium">
-                      Exact Amount to Pay
+                      Fixed Amount to Pay
                     </span>
                     <div className="flex items-center justify-center gap-2">
                       <span className="text-3xl sm:text-4xl font-extrabold text-white font-['Outfit'] tabular-nums tracking-tight">
-                        ₹{order.payableAmount.toFixed(2)}
+                        ₹{Number(order.payableAmount).toFixed(2)}
                       </span>
                       <button
+                        type="button"
                         onClick={handleCopyAmount}
                         className="p-1.5 rounded-lg text-zinc-400 hover:text-white bg-[#1f1538] hover:bg-purple-950 transition-colors cursor-pointer"
                       >
@@ -366,6 +498,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
                     <span className="text-zinc-500 font-mono text-[11px]">UPI VPA:</span>
                     <span className="font-mono text-purple-300 font-semibold">{order.upiVpa}</span>
                     <button
+                      type="button"
                       onClick={handleCopyVpa}
                       className="p-1 rounded text-zinc-400 hover:text-white transition-colors cursor-pointer"
                     >
@@ -373,15 +506,14 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
                     </button>
                   </div>
 
-                  {/* ✅ Download QR Button */}
                   <div className="w-full">
                     <button
                       type="button"
                       onClick={handleDownloadQr}
-                      className="w-full min-h-[46px] py-2.5 px-4 rounded-xl bg-gradient-to-r from-purple-600 to-violet-700 hover:from-purple-500 hover:to-violet-600 text-white font-bold text-xs sm:text-sm shadow-md shadow-purple-950 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98]"
+                      className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-gradient-to-r from-purple-600 to-violet-700 hover:from-purple-500 hover:to-violet-600 text-white font-bold text-xs sm:text-sm shadow-md shadow-purple-950 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98]"
                     >
                       <Download className="w-4 h-4" />
-                      <span>Download QR Code</span>
+                      <span>Download {activeQrLabel}</span>
                     </button>
                   </div>
 
@@ -390,58 +522,67 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
                       {qrHint}
                     </div>
                   )}
-
-                  <p className="text-[10px] text-zinc-500 mt-3 text-center leading-relaxed">
-                    📱 Scan the QR code with any UPI app<br/>
-                    (Google Pay / PhonePe / Paytm / BHIM)
-                  </p>
-
-                  {/* LIVE VERIFICATION TIMER — 5 minutes */}
-                  <div
-                    className={`w-full mt-3 p-3.5 rounded-xl border space-y-2 transition-all ${
-                      isTimedOut
-                        ? 'bg-gradient-to-r from-amber-950/60 to-rose-950/40 border-amber-700/60'
-                        : 'bg-gradient-to-r from-purple-950/60 to-indigo-950/40 border-purple-800/50'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-purple-300 font-semibold flex items-center gap-1.5">
-                        {!isTimedOut ? (
-                          <>
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            <span>Verifying Payment</span>
-                          </>
-                        ) : (
-                          <>
-                            <Clock className="w-3.5 h-3.5 text-amber-400" />
-                            <span className="text-amber-300">Still Verifying</span>
-                          </>
-                        )}
-                      </span>
-                      <span
-                        className={`font-mono font-bold tabular-nums ${
-                          isTimedOut ? 'text-amber-300' : 'text-purple-200'
-                        }`}
-                      >
-                        {isTimedOut ? 'Just a moment...' : `${mm}:${ss}`}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-zinc-300 leading-relaxed text-left">
-                      {getTimerMessage()}
-                    </p>
-                    {isTimedOut && (
-                      <a
-                        href="https://t.me/Owner_helpbot"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="mt-1 inline-flex items-center gap-1 text-[11px] text-emerald-400 hover:text-emerald-300 font-medium"
-                      >
-                        <Send className="w-3 h-3" />
-                        <span>Chat with Support (@Owner_helpbot)</span>
-                      </a>
-                    )}
-                  </div>
                 </div>
+
+                {/* Manual 12-Digit UTR Submission Form */}
+                <form
+                  onSubmit={handleVerifyUtrSubmit}
+                  className="p-4 rounded-2xl bg-[#130d22] border border-purple-800/50 space-y-3"
+                >
+                  <div className="flex items-center justify-between">
+                    <label
+                      htmlFor="manual-utr-input"
+                      className="text-xs font-bold text-white flex items-center gap-1.5"
+                    >
+                      <KeyRound className="w-4 h-4 text-purple-400" />
+                      <span>Enter 12-Digit UPI UTR Number</span>
+                    </label>
+                    <span className="text-[10px] font-mono text-purple-300">One-Time Use</span>
+                  </div>
+
+                  <input
+                    id="manual-utr-input"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={16}
+                    value={utrInput}
+                    onChange={(e) => {
+                      setUtrInput(e.target.value.replace(/\D/g, ''));
+                      if (utrError) setUtrError(null);
+                    }}
+                    placeholder="e.g. 412345678901"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#0b0714] border border-purple-900/80 focus:border-purple-400 focus:outline-none text-white font-mono text-sm tracking-wider"
+                  />
+
+                  {utrError && (
+                    <div className="p-2.5 rounded-lg bg-rose-950/60 border border-rose-800/70 text-xs text-rose-200 flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                      <span>{utrError}</span>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={verifyingUtr || order.status === 'expired'}
+                    className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-500 hover:to-teal-600 disabled:opacity-50 text-white font-bold text-xs sm:text-sm shadow-lg shadow-emerald-950/60 transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    {verifyingUtr ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Matching UTR in Email...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Check className="w-4 h-4" />
+                        <span>Verify UTR & Get Telegram Link</span>
+                      </>
+                    )}
+                  </button>
+
+                  <p className="text-[10px] text-zinc-400 leading-relaxed">
+                    Payment ke baad 12-digit UTR daalne par email alert se check karke instant link milega. Ek UTR sirf ek baar use ho sakta hai.
+                  </p>
+                </form>
 
                 {/* Diagnostics */}
                 <div className="rounded-xl border border-purple-950/60 bg-[#100b1e] overflow-hidden text-xs">
