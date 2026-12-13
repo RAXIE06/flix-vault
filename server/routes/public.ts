@@ -1,4 +1,6 @@
 import { Router, Request, Response } from 'express';
+import { ImapFlow } from 'imapflow';
+import { simpleParser } from 'mailparser';
 import { MovieModel } from '../models/Movie';
 import { StorefrontSettingsModel } from '../models/StorefrontSettings';
 import { OrderModel } from '../models/Order';
@@ -10,6 +12,8 @@ import {
   maskUpiVpa,
   maskUpiUri,
 } from '../upi';
+import { getGmailConfig } from '../gmail';
+import { parsePaymentAlert } from '../fampayParser';
 import {
   getAdminAccessCode,
   createSessionToken,
@@ -26,6 +30,7 @@ import {
   deletePosterFromGridFS,
   validateImageBuffer,
 } from '../posterStorage';
+import type { UpiQrOption } from '../../src/types';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -34,6 +39,202 @@ const upload = multer({
 
 export const publicRouter = Router();
 
+function normalizeUtr(raw: unknown): string {
+  return String(raw || '').replace(/[^a-zA-Z0-9]/g, '').trim().toUpperCase();
+}
+
+function maskUtrCode(utr?: string): string | undefined {
+  if (!utr) return undefined;
+  const clean = utr.trim();
+  if (clean.length <= 4) return '****';
+  if (clean.length <= 8) return `${clean.slice(0, 2)}****${clean.slice(-2)}`;
+  return `${clean.slice(0, 4)}****${clean.slice(-4)}`;
+}
+
+function resolveQrOptions(settingsUpi: any, fallbackVpa: string, fallbackPayee: string): UpiQrOption[] {
+  const configured: UpiQrOption[] = Array.isArray(settingsUpi?.qrOptions)
+    ? settingsUpi.qrOptions.filter((q: any) => q && q.enabled !== false && q.upiVpa)
+    : [];
+
+  if (configured.length > 0) {
+    return configured.map((q: any, idx: number) => ({
+      id: String(q.id || `qr-${idx + 1}`),
+      label: String(q.label || `UPI QR ${idx + 1}`),
+      upiVpa: String(q.upiVpa).trim(),
+      payeeName: String(q.payeeName || fallbackPayee).trim(),
+      qrImageUrl: q.qrImageUrl ? String(q.qrImageUrl).trim() : undefined,
+      enabled: q.enabled !== false,
+    }));
+  }
+
+  // Default multiple UPI QR options using configured VPA if multiple aren't explicitly set
+  return [
+    {
+      id: 'slice',
+      label: 'Slice QR',
+      upiVpa: fallbackVpa,
+      payeeName: fallbackPayee,
+      enabled: true,
+    },
+    {
+      id: 'fampay',
+      label: 'FamPay QR',
+      upiVpa: fallbackVpa,
+      payeeName: fallbackPayee,
+      enabled: true,
+    },
+    {
+      id: 'bhim',
+      label: 'BHIM QR',
+      upiVpa: fallbackVpa,
+      payeeName: fallbackPayee,
+      enabled: true,
+    },
+  ];
+}
+
+async function isUtrAlreadyUsed(utr: string, currentOrderId: string): Promise<boolean> {
+  const dbStatus = getDBStatus();
+  if (dbStatus.connected) {
+    const existing = await OrderModel.findOne({
+      orderId: { $ne: currentOrderId },
+      $or: [
+        { matchedUtr: utr, status: { $in: ['verified', 'needs_review'] } },
+        { userUtr: utr, status: { $in: ['verified', 'needs_review'] } },
+      ],
+    }).lean();
+    return Boolean(existing);
+  }
+
+  return memoryStore.orders.some(
+    (o: any) =>
+      o.orderId !== currentOrderId &&
+      ['verified', 'needs_review'].includes(o.status) &&
+      (o.matchedUtr === utr || o.userUtr === utr)
+  );
+}
+
+async function matchUtrInGmailImap(
+  utr: string,
+  expectedAmountRupees: number,
+  maxMessages = 30
+): Promise<{ matched: boolean; reason: string; matchedAmountRupees?: number; fampayTxnId?: string }> {
+  const gmailConfig: any = getGmailConfig();
+  const host = gmailConfig?.host || process.env.IMAP_HOST || 'imap.gmail.com';
+  const port = Number(gmailConfig?.port || process.env.IMAP_PORT || 993);
+  const user = gmailConfig?.user || process.env.IMAP_EMAIL || process.env.GMAIL_USER || '';
+  const pass = gmailConfig?.pass || process.env.IMAP_PASSWORD || process.env.GMAIL_APP_PASSWORD || '';
+  const verifiedSender = gmailConfig?.verifiedSender || process.env.VERIFIED_PAYMENT_SENDER || '';
+
+  if (!user || !pass) {
+    return {
+      matched: false,
+      reason: 'Gmail IMAP credentials are not configured on the server.',
+    };
+  }
+
+  const client = new ImapFlow({
+    host,
+    port,
+    secure: port === 993,
+    auth: { user, pass },
+    logger: false,
+  });
+
+  try {
+    await client.connect();
+    const lock = await client.getMailboxLock('INBOX');
+    try {
+      const totalMessages = client.mailbox?.exists || 0;
+      if (totalMessages === 0) {
+        return { matched: false, reason: 'No emails found in inbox.' };
+      }
+
+      const startSeq = Math.max(1, totalMessages - maxMessages + 1);
+      const range = `${startSeq}:${totalMessages}`;
+
+      for await (const msg of client.fetch(range, { envelope: true, source: true })) {
+        const parsedMail = await simpleParser(msg.source as Buffer);
+        const fromText =
+          parsedMail.from?.text ||
+          msg.envelope?.from?.map((f: any) => f.address).filter(Boolean).join(', ') ||
+          '';
+        const subjectText = parsedMail.subject || msg.envelope?.subject || '';
+        const textBody = parsedMail.text || '';
+        const htmlBody = typeof parsedMail.html === 'string' ? parsedMail.html : '';
+        const combinedHaystack = `${fromText} ${subjectText} ${textBody} ${htmlBody}`.toUpperCase();
+
+        if (!combinedHaystack.includes(utr)) {
+          continue;
+        }
+
+        const parsedAlert: any = parsePaymentAlert(
+          {
+            from: fromText,
+            subject: subjectText,
+            text: textBody,
+            html: htmlBody,
+            date: parsedMail.date ? parsedMail.date.toISOString() : new Date().toISOString(),
+          },
+          verifiedSender
+        );
+
+        const alertUtr = normalizeUtr(parsedAlert?.detectedUtr || parsedAlert?.utr);
+        const utrMatches = alertUtr === utr || combinedHaystack.includes(utr);
+
+        if (!utrMatches) {
+          continue;
+        }
+
+        const parsedAmount =
+          typeof parsedAlert?.detectedAmount?.amountInRupees === 'number'
+            ? parsedAlert.detectedAmount.amountInRupees
+            : typeof parsedAlert?.transactionAmount?.amountInRupees === 'number'
+              ? parsedAlert.transactionAmount.amountInRupees
+              : undefined;
+
+        const amountMatches =
+          parsedAmount === undefined
+            ? true
+            : Math.abs(parsedAmount - expectedAmountRupees) < 0.01;
+
+        if (!amountMatches) {
+          return {
+            matched: false,
+            reason: `UTR matched email, but amount ₹${parsedAmount} does not match order amount ₹${expectedAmountRupees}.`,
+          };
+        }
+
+        return {
+          matched: true,
+          reason: `Verified via Gmail IMAP matching UTR ${maskUtrCode(utr)} and amount ₹${expectedAmountRupees}.`,
+          matchedAmountRupees: parsedAmount ?? expectedAmountRupees,
+          fampayTxnId: parsedAlert?.fampayTxnId || parsedAlert?.transactionId || undefined,
+        };
+      }
+
+      return {
+        matched: false,
+        reason: `No payment confirmation email found matching UTR ${maskUtrCode(utr)}.`,
+      };
+    } finally {
+      lock.release();
+    }
+  } catch (err: any) {
+    console.error('IMAP UTR verification error:', err);
+    return {
+      matched: false,
+      reason: `Unable to verify UTR via Gmail IMAP right now (${err?.message || 'connection error'}).`,
+    };
+  } finally {
+    try {
+      await client.logout();
+    } catch {
+      // Ignore logout errors
+    }
+  }
+}
+
 // Public: Health and Database connection status
 publicRouter.get('/health', (_req: Request, res: Response) => {
   const dbStatus = getDBStatus();
@@ -41,7 +242,7 @@ publicRouter.get('/health', (_req: Request, res: Response) => {
     status: 'ok',
     timestamp: new Date().toISOString(),
     database: dbStatus,
-    paymentMode: 'UPI_ONLY',
+    paymentMode: 'UPI_FIXED_MANUAL_UTR',
   });
 });
 
@@ -56,11 +257,9 @@ publicRouter.get('/movies', async (_req: Request, res: Response) => {
         .sort({ isFeatured: -1, createdAt: -1 })
         .lean();
     } else {
-      // Memory store fallback
       movies = memoryStore.movies.filter((m: any) => m.isEnabled !== false);
     }
 
-    // Sanitize for public audience (remove internal sensitive fields if any)
     const sanitized = movies.map((m) => ({
       id: m.id,
       title: m.title,
@@ -112,6 +311,7 @@ publicRouter.get('/settings', async (_req: Request, res: Response) => {
     const rawVpa = settings?.upiConfig?.upiVpa || DEFAULT_UPI_CONFIG.upiVpa;
     const rawPayee = settings?.upiConfig?.payeeName || DEFAULT_UPI_CONFIG.payeeName;
     const resolvedUpi = resolveUpiConfig(rawVpa, rawPayee);
+    const qrOptions = resolveQrOptions(settings?.upiConfig, resolvedUpi.upiVpa, resolvedUpi.payeeName);
 
     res.json({
       featuredMovieId: settings?.featuredMovieId || 'mv-001',
@@ -119,6 +319,7 @@ publicRouter.get('/settings', async (_req: Request, res: Response) => {
       upiConfig: {
         upiVpa: resolvedUpi.upiVpa,
         payeeName: resolvedUpi.payeeName,
+        qrOptions,
       },
     });
   } catch (err: any) {
@@ -127,10 +328,9 @@ publicRouter.get('/settings', async (_req: Request, res: Response) => {
 });
 
 // ============================================================================
-// UPI ORDER PREPARATION (PAY-PER-MOVIE ONLY)
+// UPI ORDER PREPARATION (FIXED AMOUNT + MULTIPLE QR + MANUAL UTR)
 // ============================================================================
 
-// Helper to parse numeric price from string (e.g. "₹149" -> 149, "$4.99" -> 149)
 function extractNumericPrice(priceStr: string): number {
   if (!priceStr) return 149;
   const cleaned = priceStr.replace(/[^0-9.]/g, '');
@@ -138,10 +338,10 @@ function extractNumericPrice(priceStr: string): number {
   return isNaN(parsed) || parsed <= 0 ? 149 : Math.floor(parsed);
 }
 
-// POST /api/orders/create: Generate server-validated UPI Payment Order
+// POST /api/orders/create: Generate server-validated fixed-amount UPI Payment Order
 publicRouter.post('/orders/create', async (req: Request, res: Response) => {
   try {
-    const { movieId } = req.body || {};
+    const { movieId, qrId } = req.body || {};
 
     if (!movieId || typeof movieId !== 'string') {
       res.status(400).json({ error: 'movieId is required to generate a payment order.' });
@@ -150,7 +350,7 @@ publicRouter.post('/orders/create', async (req: Request, res: Response) => {
 
     const dbStatus = getDBStatus();
     let movie: any = null;
-    let upiConfig = DEFAULT_UPI_CONFIG;
+    let upiConfig: any = DEFAULT_UPI_CONFIG;
 
     if (dbStatus.connected) {
       movie = await MovieModel.findOne({ id: movieId, isEnabled: { $ne: false } }).lean();
@@ -170,22 +370,31 @@ publicRouter.post('/orders/create', async (req: Request, res: Response) => {
       return;
     }
 
-    // SERVER-AUTHORITATIVE PRICE LOOKUP
-    // NEVER trust a price submitted from the client browser!
+    // SERVER-AUTHORITATIVE FIXED PRICE (No random paise adjustment)
     const basePrice = extractNumericPrice(movie.priceSample);
+    const payableAmount = Number(basePrice.toFixed(2));
 
-    // Reserve a unique payable amount using a small paise adjustment (0.01 - 0.99)
-    // This allows automated email / bank transaction matching in Phase 3
-    const randomPaise = Math.floor(Math.random() * 95) + 5; // e.g. 5 to 99 paise
-    const payableAmount = Number((basePrice + randomPaise / 100).toFixed(2));
-
-    // Unique Order ID
     const timestampPart = Date.now().toString(36).toUpperCase();
     const randomPart = Math.floor(1000 + Math.random() * 9000);
     const orderId = `FLX-${timestampPart}-${randomPart}`;
 
-    // Resolve and validate configured UPI VPA - DO NOT silently substitute placeholders
-    const resolvedUpi = resolveUpiConfig(upiConfig?.upiVpa, upiConfig?.payeeName);
+    const resolvedDefaultUpi = resolveUpiConfig(upiConfig?.upiVpa, upiConfig?.payeeName);
+    const qrOptions = resolveQrOptions(
+      upiConfig,
+      resolvedDefaultUpi.upiVpa,
+      resolvedDefaultUpi.payeeName
+    );
+
+    const chosenQr =
+      (qrId && qrOptions.find((q) => q.id === qrId)) ||
+      qrOptions[0] || {
+        id: 'default',
+        label: 'Default UPI QR',
+        upiVpa: resolvedDefaultUpi.upiVpa,
+        payeeName: resolvedDefaultUpi.payeeName,
+      };
+
+    const resolvedUpi = resolveUpiConfig(chosenQr.upiVpa, chosenQr.payeeName || resolvedDefaultUpi.payeeName);
     const vpaValidation = validateUpiVpa(resolvedUpi.upiVpa);
     if (!vpaValidation.isValid || !vpaValidation.vpa) {
       res.status(400).json({
@@ -200,8 +409,6 @@ publicRouter.post('/orders/create', async (req: Request, res: Response) => {
     const upiVpa = vpaValidation.vpa;
     const upiPayeeName = (resolvedUpi.payeeName || 'FlixVault Cinema').trim();
 
-    // Standard NPCI UPI Payment URI
-    // pa has literal '@' (not '%40'), tr specifies the orderId, am is exact decimal INR
     const upiPaymentUri = buildUpiPaymentUri({
       pa: upiVpa,
       pn: upiPayeeName,
@@ -211,9 +418,8 @@ publicRouter.post('/orders/create', async (req: Request, res: Response) => {
       tr: orderId,
     });
 
-    const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 minute expiration
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
-    // Safe development diagnostics (masking sensitive parts of VPA)
     const diagnostics = {
       uriScheme: 'upi://pay',
       maskedVpa: maskUpiVpa(upiVpa),
@@ -224,15 +430,7 @@ publicRouter.post('/orders/create', async (req: Request, res: Response) => {
       uriSample: maskUpiUri(upiPaymentUri),
     };
 
-    console.log(`[FlixVault UPI Order] Generated #${orderId}:`, {
-      orderId,
-      movie: movie.title,
-      payableAmount: payableAmount.toFixed(2),
-      vpa: maskUpiVpa(upiVpa),
-      uri: maskUpiUri(upiPaymentUri),
-    });
-
-    const orderData = {
+    const orderData: any = {
       orderId,
       movieId: movie.id,
       movieTitle: movie.title,
@@ -242,6 +440,7 @@ publicRouter.post('/orders/create', async (req: Request, res: Response) => {
       currency: 'INR',
       status: 'pending' as const,
       telegramChannelId: movie.telegramChannelId || '',
+      selectedQrId: chosenQr.id,
       upiVpa,
       upiPayeeName,
       upiPaymentUri,
@@ -265,6 +464,8 @@ publicRouter.post('/orders/create', async (req: Request, res: Response) => {
         payableAmount,
         currency: 'INR',
         status: 'pending',
+        selectedQrId: chosenQr.id,
+        qrOptions,
         upiVpa,
         upiPayeeName,
         upiPaymentUri,
@@ -279,7 +480,145 @@ publicRouter.post('/orders/create', async (req: Request, res: Response) => {
   }
 });
 
-// GET /api/orders/:orderId: Fetch order status
+// Helper handler for manual UTR verification
+async function handleManualUtrVerification(req: Request, res: Response) {
+  try {
+    const orderId = String(req.params?.orderId || req.body?.orderId || '').trim();
+    const rawUtr = req.body?.utr ?? req.body?.userUtr ?? '';
+    const utr = normalizeUtr(rawUtr);
+
+    if (!orderId) {
+      res.status(400).json({ success: false, verified: false, message: 'orderId is required.' });
+      return;
+    }
+
+    if (!/^\d{12}$/.test(utr)) {
+      res.status(400).json({
+        success: false,
+        verified: false,
+        code: 'INVALID_UTR',
+        message: 'Please enter a valid 12-digit UPI UTR number.',
+      });
+      return;
+    }
+
+    const dbStatus = getDBStatus();
+    let order: any = null;
+
+    if (dbStatus.connected) {
+      order = await OrderModel.findOne({ orderId }).lean();
+    } else {
+      order = memoryStore.orders.find((o: any) => o.orderId === orderId);
+    }
+
+    if (!order) {
+      res.status(404).json({ success: false, verified: false, message: 'Order not found.' });
+      return;
+    }
+
+    if (order.status === 'verified') {
+      res.json({
+        success: true,
+        verified: true,
+        message: 'Order is already verified.',
+        telegramInviteLink: order.telegramInviteLink,
+        maskedUtr: order.maskedUtr || maskUtrCode(order.matchedUtr || order.userUtr),
+        order,
+      });
+      return;
+    }
+
+    if (new Date() > new Date(order.expiresAt)) {
+      if (dbStatus.connected) {
+        await OrderModel.updateOne({ orderId }, { $set: { status: 'expired' } });
+      } else {
+        order.status = 'expired';
+      }
+      res.status(400).json({
+        success: false,
+        verified: false,
+        code: 'ORDER_EXPIRED',
+        message: 'This order has expired. Please generate a new QR code.',
+      });
+      return;
+    }
+
+    // One-time use enforcement: block duplicate UTR across orders
+    const duplicate = await isUtrAlreadyUsed(utr, orderId);
+    if (duplicate) {
+      res.status(409).json({
+        success: false,
+        verified: false,
+        code: 'DUPLICATE_UTR',
+        message: 'This UTR has already been used for another order. One UTR can only be verified once.',
+      });
+      return;
+    }
+
+    const matchResult = await matchUtrInGmailImap(utr, Number(order.payableAmount || 0));
+
+    if (!matchResult.matched) {
+      res.status(400).json({
+        success: false,
+        verified: false,
+        code: 'UTR_NOT_FOUND',
+        message: matchResult.reason || 'Payment with this UTR was not found in email alerts yet.',
+      });
+      return;
+    }
+
+    const now = new Date();
+    const masked = maskUtrCode(utr);
+    const inviteLink =
+      order.telegramInviteLink ||
+      process.env.DEFAULT_TELEGRAM_INVITE_LINK ||
+      '';
+
+    const updateFields: any = {
+      status: 'verified',
+      userUtr: utr,
+      matchedUtr: utr,
+      maskedUtr: masked,
+      utrSubmittedAt: now,
+      verifiedAt: now,
+      verificationSource: 'manual_utr_gmail',
+      verificationReason: matchResult.reason,
+      matchedAmountRupees: matchResult.matchedAmountRupees ?? order.payableAmount,
+      matchedAmountPaise: Math.round((matchResult.matchedAmountRupees ?? order.payableAmount) * 100),
+      ...(matchResult.fampayTxnId ? { fampayTxnId: matchResult.fampayTxnId } : {}),
+      ...(inviteLink ? { telegramInviteLink: inviteLink } : {}),
+    };
+
+    if (dbStatus.connected) {
+      await OrderModel.updateOne({ orderId }, { $set: updateFields });
+      order = await OrderModel.findOne({ orderId }).lean();
+    } else {
+      Object.assign(order, updateFields);
+    }
+
+    res.json({
+      success: true,
+      verified: true,
+      message: 'Payment verified successfully via UTR!',
+      telegramInviteLink: order?.telegramInviteLink,
+      maskedUtr: masked,
+      order,
+    });
+  } catch (err: any) {
+    console.error('Manual UTR verification route error:', err);
+    res.status(500).json({
+      success: false,
+      verified: false,
+      code: 'IMAP_ERROR',
+      message: 'Failed to verify UTR right now. Please try again.',
+    });
+  }
+}
+
+publicRouter.post('/orders/:orderId/verify-utr', handleManualUtrVerification);
+publicRouter.post('/orders/submit-utr', handleManualUtrVerification);
+
+// GET /api/orders/:orderId: Fetch order status (includes telegramInviteLink when verified)
 publicRouter.get('/orders/:orderId', async (req: Request, res: Response) => {
   try {
     const { orderId } = req.params;
@@ -297,7 +636,6 @@ publicRouter.get('/orders/:orderId', async (req: Request, res: Response) => {
       return;
     }
 
-    // Auto-mark expired if past expiresAt
     let currentStatus = order.status;
     if (currentStatus === 'pending' && new Date() > new Date(order.expiresAt)) {
       currentStatus = 'expired';
@@ -310,15 +648,21 @@ publicRouter.get('/orders/:orderId', async (req: Request, res: Response) => {
 
     res.json({
       orderId: order.orderId,
+      movieId: order.movieId,
       movieTitle: order.movieTitle,
       payableAmount: order.payableAmount,
       currency: order.currency,
       status: currentStatus,
+      selectedQrId: order.selectedQrId,
+      upiVpa: order.upiVpa,
+      upiPayeeName: order.upiPayeeName,
+      upiPaymentUri: order.upiPaymentUri,
       expiresAt: order.expiresAt,
       createdAt: order.createdAt,
-      maskedUtr: order.maskedUtr || (order.userUtr ? `${order.userUtr.slice(0, 4)}****${order.userUtr.slice(-4)}` : undefined),
+      maskedUtr: order.maskedUtr || maskUtrCode(order.matchedUtr || order.userUtr),
       verifiedAt: order.verifiedAt,
       verificationReason: order.verificationReason,
+      telegramInviteLink: order.telegramInviteLink,
     });
   } catch (err: any) {
     res.status(500).json({ error: 'Failed to retrieve order status.' });
@@ -329,7 +673,6 @@ publicRouter.get('/orders/:orderId', async (req: Request, res: Response) => {
 // ADMIN AUTHENTICATION
 // ============================================================================
 
-// Public Auth: Verify Admin Access Code and Establish Secure Session
 publicRouter.post('/auth/login', loginRateLimiter, (req: Request, res: Response) => {
   const { accessCode } = req.body || {};
 
@@ -348,24 +691,21 @@ publicRouter.post('/auth/login', loginRateLimiter, (req: Request, res: Response)
     return;
   }
 
-  // Issue cryptographically signed token
   const token = createSessionToken();
   setAdminSessionCookie(res, token, req);
 
   res.json({
     success: true,
     message: 'Admin authentication verified successfully.',
-    token, // Also returned for client headers if cookies are blocked in cross-origin sandbox
+    token,
   });
 });
 
-// Public Auth: Logout Admin
 publicRouter.post('/auth/logout', (req: Request, res: Response) => {
   clearAdminSessionCookie(res, req);
   res.json({ success: true, message: 'Logged out successfully.' });
 });
 
-// Public Auth: Check Active Session
 publicRouter.get('/auth/me', (req: Request, res: Response) => {
   const token =
     req.cookies?.flixvault_admin_session ||
@@ -397,7 +737,6 @@ publicRouter.get('/movies/:id/poster', async (req: Request, res: Response) => {
       return;
     }
 
-    // If posterStorageId is present, retrieve from MongoDB GridFS
     if (movie.posterStorageId) {
       const result = await getPosterStreamFromGridFS(movie.posterStorageId);
       if (!result) {
@@ -431,7 +770,6 @@ publicRouter.get('/movies/:id/poster', async (req: Request, res: Response) => {
       return;
     }
 
-    // If customPosterUrl is an external link, redirect safely
     if (movie.customPosterUrl && movie.customPosterUrl.startsWith('http')) {
       res.redirect(302, movie.customPosterUrl);
       return;
@@ -444,12 +782,10 @@ publicRouter.get('/movies/:id/poster', async (req: Request, res: Response) => {
   }
 });
 
-// Public: Stream poster image by raw GridFS fileId (supports both /posters/:fileId and /images/posters/:fileId)
 const streamPosterHandler = async (req: Request, res: Response) => {
   try {
     const { fileId } = req.params;
 
-    // Validate MongoDB ObjectId format
     if (!fileId || !/^[0-9a-fA-F]{24}$/.test(fileId)) {
       res.status(400).json({
         error: 'Invalid poster reference ID format. Must be a 24-character hexadecimal ObjectId.',
@@ -496,7 +832,6 @@ const streamPosterHandler = async (req: Request, res: Response) => {
 publicRouter.get('/posters/:fileId', streamPosterHandler);
 publicRouter.get('/images/posters/:fileId', streamPosterHandler);
 
-// Protected Alias: Standalone Poster Upload directly to MongoDB GridFS (/api/posters/upload)
 publicRouter.post(
   '/posters/upload',
   requireAdminAuth,
@@ -520,7 +855,6 @@ publicRouter.post(
     try {
       const dbStatus = getDBStatus();
 
-      // Guard: Do not silently fallback to in-memory storage for production poster uploads
       if (!dbStatus.connected) {
         res.status(503).json({
           error: 'MongoDB connection required. Movie posters must be stored persistently in MongoDB GridFS.',
@@ -535,14 +869,12 @@ publicRouter.post(
         return;
       }
 
-      // Validate buffer magic bytes and size
       const validation = validateImageBuffer(file.buffer, file.mimetype);
       if (!validation.valid) {
         res.status(400).json({ error: validation.error });
         return;
       }
 
-      // Store in MongoDB GridFS
       const result = await storePosterInGridFS({
         buffer: file.buffer,
         originalFilename: file.originalname,
@@ -567,7 +899,6 @@ publicRouter.post(
   }
 );
 
-// Protected Alias: Attach poster to movie (/api/movies/:id/poster)
 publicRouter.post(
   '/movies/:id/poster',
   requireAdminAuth,
@@ -618,7 +949,6 @@ publicRouter.post(
         return;
       }
 
-      // Cleanup prior poster if replacing
       if (movie.posterStorageId) {
         try {
           await deletePosterFromGridFS(movie.posterStorageId);
@@ -654,7 +984,6 @@ publicRouter.post(
   }
 );
 
-// Protected Alias: Delete poster from movie (/api/movies/:id/poster)
 publicRouter.delete('/movies/:id/poster', requireAdminAuth, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
@@ -695,4 +1024,3 @@ publicRouter.delete('/movies/:id/poster', requireAdminAuth, async (req: Request,
     res.status(500).json({ error: 'Failed to remove movie poster.' });
   }
 });
-
