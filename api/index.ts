@@ -1,4 +1,4 @@
-// api/index.ts — Full Backend (MongoDB + Telegram + Gmail IMAP + Auto-Verify + Cron)
+// api/index.ts — Full Backend (MongoDB + Telegram + Gmail IMAP + Manual UTR Verify)
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import dotenv from 'dotenv';
@@ -137,6 +137,7 @@ const OrderSchema = new mongoose.Schema({
   payableAmount: Number,
   discountAmount: Number,
   status: { type: String, default: 'pending' },
+  selectedQrId: String,
   expiresAt: Date,
   matchedUtr: String,
   maskedUtr: String,
@@ -146,6 +147,7 @@ const OrderSchema = new mongoose.Schema({
   matchedAmountPaise: Number,
   matchedAmountRupees: Number,
   userUtr: String,
+  utrSubmittedAt: Date,
   upiVpa: String,
   payeeName: String,
   qrString: String,
@@ -166,6 +168,35 @@ function getBucket() {
     });
   }
   return gridfsBucket;
+}
+
+// ============================================================
+// HELPERS
+// ============================================================
+function extractFixedPrice(movie: any): number {
+  if (movie?.priceSample) {
+    const cleaned = String(movie.priceSample).replace(/[^0-9.]/g, '');
+    const parsed = parseFloat(cleaned);
+    if (!isNaN(parsed) && parsed > 0) {
+      return Number(parsed.toFixed(2));
+    }
+  }
+  if (typeof movie?.priceNumeric === 'number' && movie.priceNumeric > 0) {
+    return Number(movie.priceNumeric.toFixed(2));
+  }
+  return 19;
+}
+
+function normalizeUtr(raw: unknown): string {
+  return String(raw || '').replace(/[^a-zA-Z0-9]/g, '').trim().toUpperCase();
+}
+
+function maskUtrCode(utr?: string): string | undefined {
+  const clean = normalizeUtr(utr);
+  if (!clean) return undefined;
+  if (clean.length <= 4) return '****';
+  if (clean.length <= 8) return `${clean.slice(0, 2)}****${clean.slice(-2)}`;
+  return `${clean.slice(0, 4)}****${clean.slice(-4)}`;
 }
 
 // ============================================================
@@ -272,7 +303,6 @@ interface FamAppParsedAlert {
   provider?: 'famapp' | 'fampay' | 'slice' | 'unknown';
 }
 
-// ✅ MODIFIED: multi-sender support
 function getGmailConfig() {
   const primary = (process.env.GMAIL_VERIFIED_SENDER || 'no-reply@famapp.in').trim();
   const additionalRaw = (
@@ -295,7 +325,6 @@ function getGmailConfig() {
   };
 }
 
-// ✅ NEW: provider detection
 function detectProvider(from: string): 'famapp' | 'fampay' | 'slice' | 'unknown' {
   const s = (from || '').toLowerCase();
   if (s.includes('slice')) return 'slice';
@@ -304,7 +333,6 @@ function detectProvider(from: string): 'famapp' | 'fampay' | 'slice' | 'unknown'
   return 'unknown';
 }
 
-// ✅ NEW: multi-sender allowlist check
 function isAllowedSender(rawFrom: string, allowedSenders: string[]): boolean {
   const senderLower = (rawFrom || '').toLowerCase();
   if (!senderLower || !senderLower.includes('@')) return false;
@@ -320,7 +348,6 @@ function isGmailConfigured(): boolean {
   return !!(c.user && c.appPassword);
 }
 
-// ✅ MODIFIED: Slice branch + multi-sender allowlist
 function parseFamAppEmail(from: string, subject: string, text: string): FamAppParsedAlert {
   const config = getGmailConfig();
   const result: FamAppParsedAlert = { isValid: false, sender: from };
@@ -335,9 +362,7 @@ function parseFamAppEmail(from: string, subject: string, text: string): FamAppPa
   const body = text || '';
   const combined = `${subject}\n${body}`;
 
-  // ===== SLICE BRANCH =====
   if (provider === 'slice') {
-    // Reject debit emails (money OUT, not a payment TO us)
     if (
       /debited\s+from\s+your\s+slice\s+account/i.test(combined) ||
       /₹\s*[\d.]+\s*debited/i.test(combined)
@@ -364,7 +389,7 @@ function parseFamAppEmail(from: string, subject: string, text: string): FamAppPa
       body.match(/UTR[:\s#-]*(\d{12})/i) ||
       body.match(/(?:Transaction|Txn|Ref|Reference)\s*(?:ID|No|Number)?[:\s#-]*([A-Z0-9]{8,24})/i) ||
       body.match(/\b(\d{12})\b/);
-    if (utrMatch) result.utr = utrMatch[1];
+    if (utrMatch) result.utr = normalizeUtr(utrMatch[1]);
 
     if (/received/i.test(combined)) {
       result.isValid = true;
@@ -374,7 +399,6 @@ function parseFamAppEmail(from: string, subject: string, text: string): FamAppPa
     return result;
   }
 
-  // ===== FAMPAY / FAMAPP BRANCH =====
   const amountPatterns = [
     /₹\s*([\d,]+\.?\d*)/,
     /Rs\.?\s*([\d,]+\.?\d*)/i,
@@ -395,7 +419,7 @@ function parseFamAppEmail(from: string, subject: string, text: string): FamAppPa
   result.amount = amount;
 
   const utrMatch = body.match(/UTR[:\s]*(\d{12})/i) || body.match(/\b(\d{12})\b/);
-  if (utrMatch) result.utr = utrMatch[1];
+  if (utrMatch) result.utr = normalizeUtr(utrMatch[1]);
 
   const txnMatch = body.match(/transaction\s*id[:\s]*([A-Z0-9]+)/i) || body.match(/\b(FMP[A-Z0-9]+)\b/i);
   if (txnMatch) result.fampayTxnId = txnMatch[1];
@@ -413,7 +437,7 @@ function parseFamAppEmail(from: string, subject: string, text: string): FamAppPa
   return result;
 }
 
-async function fetchRecentEmails(limit: number = 20) {
+async function fetchRecentEmails(limit: number = 25) {
   const config = getGmailConfig();
   if (!isGmailConfigured()) {
     throw new Error('Gmail not configured. Set GMAIL_USER and GMAIL_APP_PASSWORD.');
@@ -442,6 +466,7 @@ async function fetchRecentEmails(limit: number = 20) {
             from: parsed.from?.text || '',
             subject: parsed.subject || '',
             text: parsed.text || '',
+            html: typeof parsed.html === 'string' ? parsed.html : '',
             date: parsed.date || new Date(),
             uid: (msg as any).uid,
           });
@@ -501,7 +526,163 @@ async function testGmailImapConnection() {
   }
 }
 
-// ✅ MODIFIED: better matching + more helpful details
+// Manual-UTR verification helper: verifies a single 12-digit UTR against Gmail alerts + blocks duplicates
+async function verifySingleOrderByUtr(order: any, utr: string) {
+  await connectDB();
+
+  const cleanUtr = normalizeUtr(utr);
+  if (!/^\d{12}$/.test(cleanUtr)) {
+    return {
+      status: 400,
+      body: {
+        success: false,
+        verified: false,
+        code: 'INVALID_UTR',
+        message: 'Kripya sahi 12-digit UPI UTR number enter karein.',
+      },
+    };
+  }
+
+  // One-time use enforcement: check if this UTR is already verified on any other order
+  const existingOrderWithUtr = await OrderModel.findOne({
+    orderId: { $ne: order.orderId },
+    status: 'verified',
+    $or: [{ matchedUtr: cleanUtr }, { userUtr: cleanUtr }],
+  }).lean();
+
+  if (existingOrderWithUtr) {
+    return {
+      status: 409,
+      body: {
+        success: false,
+        verified: false,
+        code: 'DUPLICATE_UTR',
+        message: 'Yeh UTR pehle hi kisi order mein use ho chuka hai. Ek UTR se sirf ek baar link ban sakta hai.',
+      },
+    };
+  }
+
+  if (order.status === 'verified') {
+    let inviteLink = order.telegramInviteLink;
+    if (!inviteLink) {
+      const movie = await MovieModel.findOne({ id: order.movieId }).lean();
+      if (movie?.telegramChannelId) {
+        inviteLink = (await generateTelegramInviteLink(movie.telegramChannelId, order.orderId)) || undefined;
+        if (inviteLink) {
+          order.telegramInviteLink = inviteLink;
+          order.telegramInviteGeneratedAt = new Date();
+          await order.save();
+        }
+      }
+    }
+    return {
+      status: 200,
+      body: {
+        success: true,
+        verified: true,
+        message: 'Order already verified!',
+        telegramInviteLink: inviteLink,
+        maskedUtr: order.maskedUtr || maskUtrCode(cleanUtr),
+        order: order.toObject ? order.toObject() : order,
+      },
+    };
+  }
+
+  if (!isGmailConfigured()) {
+    return {
+      status: 503,
+      body: {
+        success: false,
+        verified: false,
+        code: 'IMAP_ERROR',
+        message: 'Gmail verification mailbox configured nahi hai. Admin settings check karein.',
+      },
+    };
+  }
+
+  const emails = await fetchRecentEmails(30);
+  const expectedAmount = Number(order.payableAmount || 0);
+
+  let matchedEmail: any = null;
+  let matchedParsed: FamAppParsedAlert | null = null;
+
+  for (const email of emails) {
+    const haystack = `${email.from || ''} ${email.subject || ''} ${email.text || ''} ${email.html || ''}`.toUpperCase();
+    if (!haystack.includes(cleanUtr)) continue;
+
+    const parsed = parseFamAppEmail(
+      email.from || '',
+      email.subject || '',
+      email.text || email.html || ''
+    );
+
+    if (parsed.isValid && parsed.amount !== undefined) {
+      if (Math.abs(parsed.amount - expectedAmount) < 0.01) {
+        matchedEmail = email;
+        matchedParsed = parsed;
+        break;
+      }
+    }
+  }
+
+  if (!matchedEmail || !matchedParsed) {
+    order.userUtr = cleanUtr;
+    order.utrSubmittedAt = new Date();
+    await order.save();
+
+    return {
+      status: 400,
+      body: {
+        success: false,
+        verified: false,
+        code: 'UTR_NOT_FOUND',
+        message: `UTR ${maskUtrCode(cleanUtr)} (₹${expectedAmount}) email alert mein match nahi hua. Payment complete karke dubara try karein.`,
+      },
+    };
+  }
+
+  let inviteLink = order.telegramInviteLink;
+  if (!inviteLink) {
+    const movie = await MovieModel.findOne({ id: order.movieId }).lean();
+    if (movie?.telegramChannelId) {
+      inviteLink = (await generateTelegramInviteLink(movie.telegramChannelId, order.orderId)) || undefined;
+    }
+  }
+
+  const now = new Date();
+  order.status = 'verified';
+  order.userUtr = cleanUtr;
+  order.matchedUtr = cleanUtr;
+  order.maskedUtr = maskUtrCode(cleanUtr);
+  order.utrSubmittedAt = now;
+  order.verifiedAt = now;
+  order.matchedAmountRupees = matchedParsed.amount ?? expectedAmount;
+  order.matchedAmountPaise = Math.round((matchedParsed.amount ?? expectedAmount) * 100);
+  if (matchedParsed.fampayTxnId) {
+    order.fampayTxnId = matchedParsed.fampayTxnId;
+  }
+  order.verificationReason = `Verified via manual UTR ${maskUtrCode(cleanUtr)} matching ${detectProvider(matchedEmail.from)} email.`;
+  if (inviteLink) {
+    order.telegramInviteLink = inviteLink;
+    order.telegramInviteGeneratedAt = now;
+  }
+
+  await order.save();
+
+  return {
+    status: 200,
+    body: {
+      success: true,
+      verified: true,
+      message: 'Payment UTR se verify ho gaya! Aapka Telegram link taiyar hai.',
+      telegramInviteLink: order.telegramInviteLink,
+      maskedUtr: order.maskedUtr,
+      order: order.toObject(),
+    },
+  };
+}
+
+// Scan helper for orders that already have a submitted 12-digit userUtr
 async function runPaymentVerificationScan(limit: number = 20) {
   const start = Date.now();
   const details: any[] = [];
@@ -525,116 +706,37 @@ async function runPaymentVerificationScan(limit: number = 20) {
       };
     }
 
-    const emails = await fetchRecentEmails(limit);
-
-    const thirtyMinAgo = new Date(Date.now() - 30 * 60 * 1000);
-    const pendingOrders = await OrderModel.find({
+    const pendingUtrOrders = await OrderModel.find({
       status: 'pending',
-      createdAt: { $gte: thirtyMinAgo },
+      userUtr: { $regex: /^\d{12}$/ },
     }).sort({ createdAt: -1 });
 
-    const usedUtrs = new Set(
-      (await OrderModel.find({ matchedUtr: { $exists: true, $ne: '' } }).lean())
-        .map((o: any) => o.matchedUtr)
-        .filter(Boolean)
-    );
+    if (pendingUtrOrders.length === 0) {
+      return {
+        success: true,
+        scannedEmailsCount: 0,
+        ordersVerifiedCount: 0,
+        ordersNeedsReviewCount: 0,
+        duplicatesRejectedCount: 0,
+        details: [],
+        durationMs: Date.now() - start,
+      };
+    }
 
-    for (const email of emails) {
-      const parsed = parseFamAppEmail(email.from, email.subject, email.text);
+    const emails = await fetchRecentEmails(limit);
 
-      if (!parsed.isValid || !parsed.amount) {
-        details.push({
-          emailSubject: email.subject,
-          sender: email.from,
-          provider: detectProvider(email.from),
-          status: 'skipped',
-          reason: parsed.detectionReason || 'Invalid',
-        });
-        continue;
-      }
-
-      if (parsed.utr && usedUtrs.has(parsed.utr)) {
+    for (const order of pendingUtrOrders) {
+      const outcome = await verifySingleOrderByUtr(order, order.userUtr || '');
+      if (outcome.body.verified) {
+        ordersVerifiedCount++;
+        details.push({ orderId: order.orderId, status: 'verified', reason: outcome.body.message });
+      } else if (outcome.body.code === 'DUPLICATE_UTR') {
         duplicatesRejectedCount++;
-        details.push({
-          emailSubject: email.subject,
-          status: 'duplicate',
-          reason: `UTR ${parsed.utr} reused`,
-        });
-        continue;
-      }
-
-      let matchedOrder: any = null;
-      for (const order of pendingOrders) {
-        if (order.status !== 'pending') continue;
-        if (Math.abs(order.payableAmount - parsed.amount) < 0.01) {
-          matchedOrder = order;
-          break;
-        }
-      }
-
-      if (!matchedOrder) {
+        details.push({ orderId: order.orderId, status: 'duplicate', reason: outcome.body.message });
+      } else {
         ordersNeedsReviewCount++;
-        const availableAmounts = pendingOrders
-          .filter((o: any) => o.status === 'pending')
-          .map((o: any) => o.payableAmount);
-        details.push({
-          emailSubject: email.subject,
-          sender: email.from,
-          provider: detectProvider(email.from),
-          status: 'no_match',
-          amount: parsed.amount,
-          utr: parsed.utr || null,
-          availablePendingAmounts: availableAmounts.slice(0, 10),
-          hint:
-            availableAmounts.length === 0
-              ? 'No pending orders in the last 30 minutes'
-              : `No pending order matches ₹${parsed.amount}. Available: ${availableAmounts
-                  .slice(0, 5)
-                  .join(', ')}`,
-        });
-        continue;
+        details.push({ orderId: order.orderId, status: 'not_found', reason: outcome.body.message });
       }
-
-      matchedOrder.status = 'verified';
-      matchedOrder.verifiedAt = new Date();
-      matchedOrder.matchedUtr = parsed.utr || `AUTO-${matchedOrder.orderId}`;
-      matchedOrder.maskedUtr = parsed.utr
-        ? parsed.utr.slice(0, 4) + '****' + parsed.utr.slice(-4)
-        : 'NO-UTR';
-      matchedOrder.fampayTxnId = parsed.fampayTxnId || '';
-      matchedOrder.matchedAmountRupees = parsed.amount;
-      matchedOrder.matchedAmountPaise = Math.round(parsed.amount * 100);
-      matchedOrder.verificationReason = parsed.utr
-        ? `Auto-verified via ${detectProvider(email.from)} email (UTR match)`
-        : `Auto-verified via ${detectProvider(email.from)} email (amount+time match, no UTR)`;
-
-      if (!matchedOrder.telegramInviteLink) {
-        const movie = await MovieModel.findOne({ id: matchedOrder.movieId }).lean();
-        if (movie?.telegramChannelId) {
-          const link = await generateTelegramInviteLink(
-            movie.telegramChannelId,
-            matchedOrder.orderId
-          );
-          if (link) {
-            matchedOrder.telegramInviteLink = link;
-            matchedOrder.telegramInviteGeneratedAt = new Date();
-          }
-        }
-      }
-
-      await matchedOrder.save();
-      if (parsed.utr) usedUtrs.add(parsed.utr);
-      ordersVerifiedCount++;
-      details.push({
-        emailSubject: email.subject,
-        sender: email.from,
-        provider: detectProvider(email.from),
-        status: 'verified',
-        orderId: matchedOrder.orderId,
-        amount: parsed.amount,
-        utr: parsed.utr || null,
-        verificationMethod: parsed.utr ? 'utr_match' : 'amount_time_match',
-      });
     }
 
     return {
@@ -659,30 +761,6 @@ async function runPaymentVerificationScan(limit: number = 20) {
       error: err.message,
     };
   }
-}
-
-// ============================================================
-// AUTO-VERIFY: Background Payment Scan Trigger
-// ============================================================
-let lastGlobalScan = 0;
-const GLOBAL_SCAN_THROTTLE_MS = 25 * 1000;
-
-function triggerBackgroundVerify() {
-  const now = Date.now();
-  if (now - lastGlobalScan < GLOBAL_SCAN_THROTTLE_MS) {
-    return;
-  }
-  lastGlobalScan = now;
-
-  runPaymentVerificationScan(30)
-    .then((result) => {
-      if (result.ordersVerifiedCount > 0) {
-        console.log(`[AUTO-VERIFY] Auto-verified ${result.ordersVerifiedCount} order(s)`);
-      }
-    })
-    .catch((err) => {
-      console.error('[AUTO-VERIFY] Background scan failed:', err?.message || err);
-    });
 }
 
 // ============================================================
@@ -735,9 +813,6 @@ app.get('/api/movies', async (_req, res) => {
   }
 });
 
-// ============================================================
-// LANGUAGES — Available options
-// ============================================================
 const AVAILABLE_LANGUAGES = [
   'Hindi', 'English', 'Tamil', 'Telugu', 'Malayalam', 'Kannada',
   'Bengali', 'Marathi', 'Punjabi', 'Gujarati', 'Bhojpuri', 'Urdu',
@@ -768,9 +843,6 @@ app.get('/api/settings', async (_req, res) => {
   }
 });
 
-// ============================================================
-// ANNOUNCEMENT — Public read
-// ============================================================
 app.get('/api/settings/announcement', async (_req, res) => {
   try {
     await connectDB();
@@ -808,37 +880,45 @@ app.get('/api/movies/:id/poster', async (req, res) => {
 });
 
 // ============================================================
-// ORDER ROUTES (with Auto-Verify trigger + clean UPI URI)
+// ORDER ROUTES (Fixed Amount + Multi-QR + Manual UTR Verify)
 // ============================================================
 app.post('/api/orders/create', async (req, res) => {
   try {
     await connectDB();
-    const { movieId } = req.body || {};
+    const { movieId, qrId } = req.body || {};
     if (!movieId) return res.status(400).json({ error: 'movieId is required' });
 
-    let movie = await MovieModel.findOne({ id: movieId }).lean();
+    const movie = await MovieModel.findOne({ id: movieId }).lean();
     if (!movie) {
-      const anyMovie = await MovieModel.findOne({}).lean();
-      if (!anyMovie) {
-        return res.status(404).json({ error: 'Movie not found in database' });
-      }
       return res.status(404).json({ error: `Movie ${movieId} not found. Please save movies from admin panel first.` });
     }
 
-    const settings = await SettingsModel.findOne({ key: 'global' }).lean();
-    const upiVpa = settings?.upiConfig?.upiVpa || process.env.UPI_VPA || 'flixvault@upi';
-    const payeeName = settings?.upiConfig?.payeeName || 'FlixVault Cinema';
+    const settings: any = await SettingsModel.findOne({ key: 'global' }).lean();
+    const configuredQrs = Array.isArray(settings?.upiConfig?.qrOptions)
+      ? settings.upiConfig.qrOptions.filter((q: any) => q && q.enabled !== false && q.upiVpa)
+      : [];
 
-    const discountRupees = Math.round((0.01 + Math.random() * 0.99) * 100) / 100;
-    const basePrice = movie.priceNumeric || 149;
-    const payableAmount = Math.round((basePrice - discountRupees) * 100) / 100;
+    const chosenQr =
+      (qrId && configuredQrs.find((q: any) => q.id === qrId)) ||
+      configuredQrs[0] || {
+        id: qrId || 'slice',
+        label: 'Slice QR',
+        upiVpa: settings?.upiConfig?.upiVpa || process.env.UPI_VPA || 'flixvault@upi',
+        payeeName: settings?.upiConfig?.payeeName || 'FlixVault Cinema',
+      };
+
+    // STRICT FIXED AMOUNT (no random paise adjustment)
+    const fixedPrice = extractFixedPrice(movie);
+    const payableAmount = fixedPrice;
 
     const orderId = `FLX-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
-    const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
     const amountStr = payableAmount.toFixed(2);
-    const cleanPayeeName = payeeName.trim().replace(/\s+/g, '_');
-    const cleanVpa = upiVpa.trim();
+    const cleanPayeeName = String(chosenQr.payeeName || settings?.upiConfig?.payeeName || 'FlixVault Cinema')
+      .trim()
+      .replace(/\s+/g, '_');
+    const cleanVpa = String(chosenQr.upiVpa || settings?.upiConfig?.upiVpa || process.env.UPI_VPA || 'flixvault@upi').trim();
     const cleanOrderId = orderId.replace(/[^A-Za-z0-9-]/g, '');
     const upiString = `upi://pay?pa=${cleanVpa}&pn=${cleanPayeeName}&am=${amountStr}&cu=INR&tn=${cleanOrderId}`;
 
@@ -855,10 +935,11 @@ app.post('/api/orders/create', async (req, res) => {
       orderId,
       movieId: movie.id,
       movieTitle: movie.title,
-      originalPrice: basePrice,
+      originalPrice: fixedPrice,
       payableAmount,
-      discountAmount: discountRupees,
+      discountAmount: 0,
       status: 'pending',
+      selectedQrId: chosenQr.id || 'slice',
       expiresAt,
       upiVpa: cleanVpa,
       payeeName: cleanPayeeName,
@@ -870,12 +951,47 @@ app.post('/api/orders/create', async (req, res) => {
     });
     await order.save();
 
-    res.json({ success: true, order });
+    const orderPayload: any = order.toObject();
+    delete orderPayload.telegramInviteLink;
+
+    res.json({ success: true, order: orderPayload });
   } catch (err: any) {
     console.error('[ORDER CREATE]', err.message);
     res.status(500).json({ error: err.message || 'Failed to create order' });
   }
 });
+
+// Manual UTR verification endpoint (supports both /orders/:orderId/verify-utr and /orders/submit-utr)
+async function handleVerifyUtrRoute(req: any, res: any) {
+  try {
+    await connectDB();
+    const orderId = String(req.params?.orderId || req.body?.orderId || '').trim();
+    const rawUtr = req.body?.utr ?? req.body?.userUtr ?? '';
+
+    if (!orderId) {
+      return res.status(400).json({ success: false, verified: false, message: 'orderId is required' });
+    }
+
+    const order = await OrderModel.findOne({ orderId });
+    if (!order) {
+      return res.status(404).json({ success: false, verified: false, message: 'Order not found' });
+    }
+
+    const outcome = await verifySingleOrderByUtr(order, rawUtr);
+    return res.status(outcome.status).json(outcome.body);
+  } catch (err: any) {
+    console.error('[VERIFY UTR ROUTE]', err.message);
+    return res.status(500).json({
+      success: false,
+      verified: false,
+      code: 'IMAP_ERROR',
+      message: err.message || 'UTR verification failed',
+    });
+  }
+}
+
+app.post('/api/orders/:orderId/verify-utr', handleVerifyUtrRoute);
+app.post('/api/orders/submit-utr', handleVerifyUtrRoute);
 
 app.get('/api/orders/:orderId', async (req, res) => {
   try {
@@ -894,10 +1010,6 @@ app.get('/api/orders/:orderId', async (req, res) => {
 
     if (orderObj.status !== 'verified') {
       delete orderObj.telegramInviteLink;
-    }
-
-    if (orderObj.status === 'pending') {
-      triggerBackgroundVerify();
     }
 
     res.json(orderObj);
@@ -1255,9 +1367,6 @@ app.put('/api/admin/settings', requireAdmin, async (req, res) => {
   }
 });
 
-// ============================================================
-// ADMIN ANNOUNCEMENT — save
-// ============================================================
 app.put('/api/admin/settings/announcement', requireAdmin, async (req, res) => {
   try {
     await connectDB();
@@ -1314,11 +1423,23 @@ app.post('/api/admin/orders/:orderId/verify-manual', requireAdmin, async (req, r
     const order = await OrderModel.findOne({ orderId });
     if (!order) return res.status(404).json({ error: 'Order not found' });
 
+    const cleanUtr = normalizeUtr(req.body?.utr) || 'MANUAL-ADMIN';
+    if (cleanUtr !== 'MANUAL-ADMIN') {
+      const dup = await OrderModel.findOne({
+        orderId: { $ne: orderId },
+        status: 'verified',
+        $or: [{ matchedUtr: cleanUtr }, { userUtr: cleanUtr }],
+      }).lean();
+      if (dup) {
+        return res.status(409).json({ error: 'Duplicate UTR already used on another order' });
+      }
+    }
+
     order.status = 'verified';
     order.verifiedAt = new Date();
     order.verificationReason = 'Manually verified by admin';
-    order.matchedUtr = req.body?.utr || 'MANUAL-ADMIN';
-    order.maskedUtr = order.matchedUtr.slice(0, 4) + '****' + order.matchedUtr.slice(-4);
+    order.matchedUtr = cleanUtr;
+    order.maskedUtr = maskUtrCode(cleanUtr) || 'MANU****DMIN';
 
     if (!order.telegramInviteLink) {
       const movie = await MovieModel.findOne({ id: order.movieId }).lean();
@@ -1396,7 +1517,7 @@ app.post('/api/admin/orders/:orderId/generate-telegram-link', requireAdmin, asyn
 });
 
 // ============================================================
-// ADMIN ANALYTICS — Per Movie Sales + Earnings (with live titles)
+// ADMIN ANALYTICS
 // ============================================================
 app.get('/api/admin/analytics', requireAdmin, async (_req, res) => {
   try {
@@ -1509,8 +1630,7 @@ app.get('/api/admin/upi-config', requireAdmin, async (_req, res) => {
     const upiConfig = settings?.upiConfig || {
       upiVpa: process.env.UPI_VPA || 'flixvault@upi',
       payeeName: 'FlixVault Cinema',
-      paiseMinRange: 1,
-      paiseMaxRange: 99,
+      qrOptions: [],
     };
     res.json({ upiConfig });
   } catch (err: any) {
@@ -1521,16 +1641,15 @@ app.get('/api/admin/upi-config', requireAdmin, async (_req, res) => {
 app.put('/api/admin/upi-config', requireAdmin, async (req, res) => {
   try {
     await connectDB();
-    const { upiVpa, payeeName } = req.body || {};
+    const { upiVpa, payeeName, qrOptions } = req.body || {};
     if (!upiVpa || !upiVpa.includes('@')) {
       return res.status(400).json({ error: 'Valid UPI VPA required (must contain @)' });
     }
 
-    const upiConfig = {
+    const upiConfig: any = {
       upiVpa: String(upiVpa).trim(),
       payeeName: String(payeeName || 'FlixVault Cinema').trim(),
-      paiseMinRange: 1,
-      paiseMaxRange: 99,
+      ...(Array.isArray(qrOptions) ? { qrOptions } : {}),
     };
 
     const settings = await SettingsModel.findOneAndUpdate(
