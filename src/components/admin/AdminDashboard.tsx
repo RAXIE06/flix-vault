@@ -19,8 +19,6 @@ import {
   Zap,
   AlertTriangle,
   XCircle,
-  HelpCircle,
-  ShieldCheck,
   LogOut,
   BarChart3,
   Megaphone,
@@ -31,6 +29,7 @@ import {
   TelegramConfig,
   UpiPaymentOrder,
   UpiConfig,
+  UpiQrOption,
   PaymentVerificationScanResponse,
 } from '../../types';
 import { MoviePosterArt } from '../MoviePosterArt';
@@ -56,6 +55,12 @@ interface AdminDashboardProps {
   onExit: () => void;
   onLogout?: () => void;
 }
+
+const DEFAULT_QR_DRAFTS: UpiQrOption[] = [
+  { id: 'slice', label: 'Slice QR', upiVpa: '', payeeName: 'FlixVault Cinema', qrImageUrl: '', enabled: true },
+  { id: 'fampay', label: 'FamPay QR', upiVpa: '', payeeName: 'FlixVault Cinema', qrImageUrl: '', enabled: true },
+  { id: 'bhim', label: 'BHIM QR', upiVpa: '', payeeName: 'FlixVault Cinema', qrImageUrl: '', enabled: true },
+];
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   movies,
@@ -87,16 +92,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [upiConfig, setUpiConfig] = useState<UpiConfig>({
     upiVpa: 'flixvault@upi',
     payeeName: 'FlixVault Cinema',
-    paiseMinRange: 1,
-    paiseMaxRange: 99,
+    qrOptions: DEFAULT_QR_DRAFTS,
   });
   const [upiVpaDraft, setUpiVpaDraft] = useState('');
   const [upiPayeeDraft, setUpiPayeeDraft] = useState('');
+  const [qrDrafts, setQrDrafts] = useState<UpiQrOption[]>(DEFAULT_QR_DRAFTS);
   const [loadingOrders, setLoadingOrders] = useState(false);
 
-  // ============================================================
-  // ANNOUNCEMENT STATE (NEW)
-  // ============================================================
   const [announcementDraft, setAnnouncementDraft] = useState(currentAnnouncement || '');
   const [announcementEnabledDraft, setAnnouncementEnabledDraft] = useState(true);
   const [announcementSaving, setAnnouncementSaving] = useState(false);
@@ -107,13 +109,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     movies.find((m) => m.isEnabled !== false);
 
   const [dbStatus, setDbStatus] = useState<any>(null);
-  const [retryingDb, setRetryingDb] = useState(false);
 
   useEffect(() => {
     loadDbStatus();
   }, []);
 
-  // Load announcement from server (fresh)
   useEffect(() => {
     (async () => {
       try {
@@ -163,23 +163,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
-  const handleRetryDb = async () => {
-    setRetryingDb(true);
-    try {
-      const res = await api.retryDbConnection();
-      setDbStatus(res.dbStatus);
-      if (res.dbStatus?.connected) {
-        setNotification('✅ Successfully connected to MongoDB Atlas!');
-      } else {
-        setNotification(`⚠️ Connection attempt: ${res.dbStatus?.error || 'Could not connect'}`);
-      }
-    } catch (err: any) {
-      setNotification(`Retry error: ${err.message}`);
-    } finally {
-      setRetryingDb(false);
-    }
-  };
-
   useEffect(() => {
     if (activeTab === 'upi') {
       loadUpiData();
@@ -194,9 +177,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         api.getUpiConfig(),
       ]);
       setUpiOrders(ordersRes.orders || []);
-      setUpiConfig(configRes.upiConfig);
-      setUpiVpaDraft(configRes.upiConfig.upiVpa);
-      setUpiPayeeDraft(configRes.upiConfig.payeeName);
+      const cfg = configRes.upiConfig || { upiVpa: 'flixvault@upi', payeeName: 'FlixVault Cinema' };
+      setUpiConfig(cfg);
+      setUpiVpaDraft(cfg.upiVpa || '');
+      setUpiPayeeDraft(cfg.payeeName || 'FlixVault Cinema');
+
+      const mergedQrs = DEFAULT_QR_DRAFTS.map((def) => {
+        const found = Array.isArray(cfg.qrOptions)
+          ? cfg.qrOptions.find((item) => item.id === def.id)
+          : undefined;
+        return {
+          ...def,
+          ...(found || {}),
+          upiVpa: found?.upiVpa || cfg.upiVpa || '',
+          payeeName: found?.payeeName || cfg.payeeName || 'FlixVault Cinema',
+          qrImageUrl: found?.qrImageUrl || '',
+          enabled: found?.enabled !== false,
+        };
+      });
+      setQrDrafts(mergedQrs);
     } catch (err) {
       console.error('Failed to load UPI orders/config:', err);
     } finally {
@@ -204,15 +203,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const handleQrDraftChange = (index: number, field: keyof UpiQrOption, value: string | boolean) => {
+    setQrDrafts((prev) =>
+      prev.map((item, idx) => (idx === index ? { ...item, [field]: value } : item))
+    );
+  };
+
   const handleSaveUpiConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const normalizedQrs = qrDrafts.map((q) => ({
+        id: q.id,
+        label: q.label,
+        upiVpa: (q.upiVpa || upiVpaDraft).trim(),
+        payeeName: (q.payeeName || upiPayeeDraft || 'FlixVault Cinema').trim(),
+        qrImageUrl: (q.qrImageUrl || '').trim(),
+        enabled: q.enabled !== false,
+      }));
+
       const res = await api.updateUpiConfig({
         upiVpa: upiVpaDraft.trim(),
         payeeName: upiPayeeDraft.trim(),
+        qrOptions: normalizedQrs,
       });
       setUpiConfig(res.upiConfig);
-      setNotification('UPI Payee configuration updated successfully on server.');
+      setNotification('UPI payee & multiple QR options updated successfully on server.');
     } catch (err: any) {
       setNotification(`Failed to update UPI settings: ${err.message}`);
     }
@@ -229,13 +244,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setVerificationSummary(res);
       await loadUpiData();
       if (res.ordersVerifiedCount > 0) {
-        setNotification(`✅ Verified ${res.ordersVerifiedCount} payment(s) automatically.`);
+        setNotification(`✅ Verified ${res.ordersVerifiedCount} UTR payment(s).`);
       } else if (res.ordersNeedsReviewCount > 0) {
         setNotification(`⚠️ ${res.ordersNeedsReviewCount} order(s) flagged for admin review.`);
       } else if (res.duplicatesRejectedCount > 0) {
-        setNotification(`⚠️ Rejected ${res.duplicatesRejectedCount} duplicate transaction(s).`);
+        setNotification(`⚠️ Rejected ${res.duplicatesRejectedCount} duplicate UTR transaction(s).`);
       } else {
-        setNotification(`Payment scan complete: ${res.scannedEmailsCount} email(s) inspected, no new matches.`);
+        setNotification(`UTR scan complete: ${res.scannedEmailsCount} email(s) inspected, no new matches.`);
       }
     } catch (err: any) {
       setNotification(`Verification error: ${err.message || 'Failed to verify payments'}`);
@@ -285,8 +300,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   return (
     <div className="min-h-screen bg-[#07060b] text-zinc-100 flex flex-col font-['Plus_Jakarta_Sans']">
-      
-      {/* Admin Top Navigation Bar */}
       <header className="sticky top-0 z-30 bg-[#0d0917]/95 backdrop-blur-md border-b border-purple-950/60 px-4 sm:px-6 lg:px-8 py-3 flex items-center justify-between">
         <div className="flex items-center gap-3">
           <button
@@ -296,9 +309,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <ArrowLeft className="w-4 h-4" />
             <span>Storefront</span>
           </button>
-          
+
           <div className="h-4 w-px bg-purple-950" />
-          
+
           <div className="flex items-center gap-2">
             <span className="text-lg font-bold text-white font-['Outfit']">
               Flix<span className="text-purple-400">Vault</span>
@@ -341,18 +354,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       </header>
 
-      {/* Status Banner */}
       <div className="bg-amber-950/40 border-b border-amber-800/50 px-4 sm:px-8 py-2.5 text-xs text-amber-200 flex items-start sm:items-center gap-2.5 text-left">
         <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
         <div className="flex-1">
-          <strong className="font-semibold text-amber-300">UPI Pay-Per-Movie Architecture: </strong>
-          <span>Unique payable amount per order. Subscriptions removed.</span>
+          <strong className="font-semibold text-amber-300">Fixed UPI + Manual UTR Mode: </strong>
+          <span>Fixed movie pricing, multi-QR options (Slice, FamPay, BHIM), and one-time UTR verification.</span>
         </div>
       </div>
 
-      {/* Main Workspace */}
       <main className="flex-1 max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-6 w-full text-left space-y-6">
-        
         {notification && (
           <div className="p-3.5 rounded-xl bg-purple-950/50 border border-purple-700/60 text-xs text-purple-200 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
@@ -368,7 +378,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         )}
 
-        {/* Navigation Tabs */}
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between border-b border-purple-950/60 pb-4 gap-3">
           <div className="flex items-center gap-1.5 bg-[#120d20] p-1 rounded-xl border border-purple-950/50 overflow-x-auto">
             <button
@@ -438,14 +447,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           )}
         </div>
 
-        {/* SECTION 0: ANALYTICS */}
         {activeTab === 'analytics' && <AdminAnalyticsTab />}
 
-        {/* SECTION 1: MOVIE MANAGEMENT */}
         {activeTab === 'movies' && (
           <div className="space-y-4">
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between text-xs text-zinc-400 gap-2">
-              <p>Configure pay-per-movie titles with individual pricing.</p>
+              <p>Configure pay-per-movie titles with fixed pricing.</p>
               <span className="font-mono text-purple-300 shrink-0">
                 {activeEnabledCount} of {movies.length} published
               </span>
@@ -574,11 +581,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         )}
 
-        {/* SECTION 2: STOREFRONT SETTINGS (with Announcement Editor) */}
         {activeTab === 'storefront' && (
           <div className="space-y-6">
-            
-            {/* ANNOUNCEMENT EDITOR — NEW */}
             <div className="p-5 sm:p-6 rounded-2xl bg-[#0e0a19] border border-purple-950/60 shadow-lg space-y-4">
               <div className="flex items-center gap-2 border-b border-purple-950/50 pb-3">
                 <Megaphone className="w-4 h-4 text-purple-400" />
@@ -642,10 +646,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </div>
 
-            {/* Storefront Overview */}
             <div className="p-5 sm:p-6 rounded-2xl bg-[#0e0a19] border border-purple-950/60 shadow-lg space-y-4">
               <h3 className="font-bold text-white text-base font-['Outfit']">Storefront Overview</h3>
-              
+
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div className="p-4 rounded-xl bg-[#140f24] border border-purple-950/50">
                   <span className="text-zinc-500 text-xs uppercase font-mono block">Published Titles</span>
@@ -670,12 +673,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <span className="text-xs font-semibold text-emerald-400 mt-1 block">
                     Pay-Per-Movie Only (UPI)
                   </span>
-                  <span className="text-[11px] text-zinc-400 mt-1 block">Zero Subscriptions</span>
+                  <span className="text-[11px] text-zinc-400 mt-1 block">Fixed Price + Manual UTR</span>
                 </div>
               </div>
             </div>
 
-            {/* Choose Hero */}
             <div className="p-5 sm:p-6 rounded-2xl bg-[#0e0a19] border border-purple-950/60 shadow-lg space-y-4">
               <div>
                 <h3 className="font-bold text-white text-base font-['Outfit']">Choose Primary Hero Movie</h3>
@@ -723,28 +725,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         )}
 
-        {/* SECTION 3: UPI CONFIGURATION & ORDERS */}
         {activeTab === 'upi' && (
           <div className="space-y-6">
-            
             <div className="p-5 sm:p-6 rounded-2xl bg-[#0e0a19] border border-purple-950/60 shadow-lg space-y-5">
               <div className="flex items-center justify-between border-b border-purple-950/50 pb-3">
                 <div className="flex items-center gap-2">
                   <QrCode className="w-4 h-4 text-purple-400" />
                   <h3 className="font-bold text-white text-base font-['Outfit']">
-                    UPI Payment Gateway Configuration
+                    UPI &amp; Multiple QR Configuration
                   </h3>
                 </div>
                 <span className="px-2.5 py-0.5 rounded text-[10px] font-mono uppercase bg-emerald-950/80 border border-emerald-800/40 text-emerald-300 font-semibold">
-                  UPI ONLY
+                  FIXED AMOUNT + MULTI-QR
                 </span>
               </div>
 
-              <form onSubmit={handleSaveUpiConfig} className="space-y-4">
+              <form onSubmit={handleSaveUpiConfig} className="space-y-5">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-semibold text-zinc-300 mb-1">
-                      UPI ID / VPA (Payee Address) *
+                      Default UPI ID / VPA *
                     </label>
                     <input
                       type="text"
@@ -753,9 +753,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       placeholder="e.g. business@okhdfcbank"
                       className="w-full px-3.5 py-2.5 bg-[#140f24] border border-purple-950/70 focus:border-purple-500 rounded-xl text-xs sm:text-sm text-white font-mono placeholder-zinc-500 focus:outline-none"
                     />
-                    <span className="text-[10px] text-amber-400 mt-1 block">
-                      ⚠️ Bank UPI recommended (@okhdfcbank, @ybl, @paytm) — avoid @fam
-                    </span>
                   </div>
 
                   <div>
@@ -772,12 +769,64 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 </div>
 
-                <div className="flex justify-end pt-2">
+                {/* Slice, FamPay, BHIM QR Options */}
+                <div className="space-y-3">
+                  <div className="text-xs font-bold text-purple-300">
+                    Multiple QR Options (Slice, FamPay, BHIM)
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    {qrDrafts.map((qrItem, idx) => (
+                      <div
+                        key={qrItem.id}
+                        className="p-3.5 rounded-xl bg-[#140f24] border border-purple-950/70 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-white">{qrItem.label}</span>
+                          <label className="inline-flex items-center gap-1 text-[11px] text-zinc-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={qrItem.enabled !== false}
+                              onChange={(e) => handleQrDraftChange(idx, 'enabled', e.target.checked)}
+                              className="accent-purple-500 cursor-pointer"
+                            />
+                            <span>Active</span>
+                          </label>
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] text-zinc-400 mb-1">UPI VPA</label>
+                          <input
+                            type="text"
+                            value={qrItem.upiVpa}
+                            onChange={(e) => handleQrDraftChange(idx, 'upiVpa', e.target.value)}
+                            placeholder="upi@bank"
+                            className="w-full px-2.5 py-1.5 bg-[#0b0714] border border-purple-950/80 rounded-lg text-xs text-white font-mono"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] text-zinc-400 mb-1">
+                            Custom QR Image URL (Optional)
+                          </label>
+                          <input
+                            type="text"
+                            value={qrItem.qrImageUrl || ''}
+                            onChange={(e) => handleQrDraftChange(idx, 'qrImageUrl', e.target.value)}
+                            placeholder="https://... or blank for auto QR"
+                            className="w-full px-2.5 py-1.5 bg-[#0b0714] border border-purple-950/80 rounded-lg text-xs text-white font-mono"
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex justify-end pt-1">
                   <button
                     type="submit"
                     className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold cursor-pointer"
                   >
-                    Save UPI Settings
+                    Save UPI &amp; QR Settings
                   </button>
                 </div>
               </form>
@@ -790,7 +839,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     Pay-Per-Movie UPI Orders ({upiOrders.length})
                   </h3>
                   <p className="text-xs text-zinc-400 mt-0.5">
-                    Auto-matched via Gmail IMAP.
+                    Verified via submitted 12-digit UTR matched against Gmail alerts.
                   </p>
                 </div>
 
@@ -801,7 +850,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     className="px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 disabled:bg-purple-950 text-white text-xs font-semibold flex items-center gap-2 cursor-pointer"
                   >
                     <Zap className={`w-3.5 h-3.5 ${verifyingPayments ? 'animate-spin' : ''}`} />
-                    <span>{verifyingPayments ? 'Scanning...' : 'Verify Payments Now'}</span>
+                    <span>{verifyingPayments ? 'Checking UTRs...' : 'Check Submitted UTRs'}</span>
                   </button>
                   <button
                     onClick={loadUpiData}
@@ -848,7 +897,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <div className="font-semibold text-white flex items-center gap-2">
                               <span>{order.movieTitle}</span>
                               <span className="font-mono text-purple-300 font-bold">
-                                ₹{order.payableAmount.toFixed(2)}
+                                ₹{Number(order.payableAmount || 0).toFixed(2)}
                               </span>
                             </div>
                             <div className="text-[11px] text-zinc-400 font-mono">
@@ -893,7 +942,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         )}
 
-        {/* SECTION 4: TELEGRAM */}
         {activeTab === 'telegram' && (
           <TelegramConfigSection
             movies={movies}
@@ -908,7 +956,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           />
         )}
 
-        {/* SECTION 5: GMAIL */}
         {activeTab === 'gmail' && <GmailVerificationSection />}
       </main>
 
