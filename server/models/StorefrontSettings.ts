@@ -1,5 +1,14 @@
 import mongoose, { Schema, Document } from 'mongoose';
 
+export interface IUpiQrOptionDoc {
+  id: string;
+  label: string;
+  upiVpa: string;
+  payeeName?: string;
+  qrImageUrl?: string;
+  enabled?: boolean;
+}
+
 export interface IStorefrontSettingsDoc extends Document {
   key: string;
   featuredMovieId: string;
@@ -7,8 +16,9 @@ export interface IStorefrontSettingsDoc extends Document {
   upiConfig: {
     upiVpa: string;
     payeeName: string;
-    paiseMinRange: number;
-    paiseMaxRange: number;
+    paiseMinRange?: number;
+    paiseMaxRange?: number;
+    qrOptions?: IUpiQrOptionDoc[];
   };
   telegramConfig: {
     botUsername: string;
@@ -20,6 +30,18 @@ export interface IStorefrontSettingsDoc extends Document {
   updatedAt: Date;
 }
 
+const UpiQrOptionSchema = new Schema<IUpiQrOptionDoc>(
+  {
+    id: { type: String, required: true },
+    label: { type: String, required: true },
+    upiVpa: { type: String, required: true },
+    payeeName: { type: String, default: 'FlixVault Cinema' },
+    qrImageUrl: { type: String, default: '' },
+    enabled: { type: Boolean, default: true },
+  },
+  { _id: false }
+);
+
 const StorefrontSettingsSchema = new Schema<IStorefrontSettingsDoc>(
   {
     key: { type: String, required: true, unique: true, default: 'global' },
@@ -30,6 +52,7 @@ const StorefrontSettingsSchema = new Schema<IStorefrontSettingsDoc>(
       payeeName: { type: String, default: 'FlixVault Cinema' },
       paiseMinRange: { type: Number, default: 1 },
       paiseMaxRange: { type: Number, default: 99 },
+      qrOptions: { type: [UpiQrOptionSchema], default: [] },
     },
     telegramConfig: {
       botUsername: { type: String, default: '@FlixVaultDeliveryBot' },
