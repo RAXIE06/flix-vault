@@ -6,15 +6,33 @@ interface FooterProps {
   onOpenInfo: (info: InfoModalContent) => void;
   onOpenAdminAccess: () => void;
   onOpenMyOrders?: () => void;
+  onOpenSupport?: () => void;
+  supportUrl?: string;
 }
 
-export const Footer: React.FC<FooterProps> = ({ onOpenInfo, onOpenAdminAccess, onOpenMyOrders }) => {
+export const Footer: React.FC<FooterProps> = ({
+  onOpenInfo,
+  onOpenAdminAccess,
+  onOpenMyOrders,
+  onOpenSupport,
+  supportUrl = 'https://t.me/Owner_helpbot',
+}) => {
+  const handleSupportClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (onOpenSupport) {
+      e.preventDefault();
+      onOpenSupport();
+    }
+  };
+
+  const resolvedSupportUrl = supportUrl?.trim() || 'https://t.me/Owner_helpbot';
+  const supportHandle = resolvedSupportUrl.includes('t.me/')
+    ? `@${resolvedSupportUrl.split('t.me/')[1]?.replace(/\/+$/, '') || 'Owner_helpbot'}`
+    : '@Owner_helpbot';
+
   return (
     <footer className="w-full bg-[#06050a] border-t border-purple-950/40 text-zinc-400 text-xs">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 lg:py-16">
-        
         <div className="grid grid-cols-1 md:grid-cols-12 gap-8 lg:gap-12 pb-10 border-b border-purple-950/40">
-          
           {/* Brand */}
           <div className="md:col-span-5 space-y-3">
             <div className="flex items-center gap-2.5">
@@ -35,7 +53,6 @@ export const Footer: React.FC<FooterProps> = ({ onOpenInfo, onOpenAdminAccess, o
 
           {/* Columns */}
           <div className="md:col-span-7 grid grid-cols-2 sm:grid-cols-5 gap-6">
-            
             {/* Catalog */}
             <div>
               <h4 className="font-semibold text-white uppercase tracking-wider text-[11px] mb-3 font-mono">
@@ -133,9 +150,10 @@ export const Footer: React.FC<FooterProps> = ({ onOpenInfo, onOpenAdminAccess, o
               <ul className="space-y-2">
                 <li>
                   <a
-                    href="https://t.me/Owner_helpbot"
+                    href={resolvedSupportUrl}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={handleSupportClick}
                     className="hover:text-purple-300 transition-colors flex items-center gap-1.5 group"
                   >
                     <MessageCircle className="w-3.5 h-3.5 text-purple-400 group-hover:text-purple-300 transition-colors" />
@@ -143,13 +161,11 @@ export const Footer: React.FC<FooterProps> = ({ onOpenInfo, onOpenAdminAccess, o
                   </a>
                 </li>
                 <li className="text-zinc-500 text-[11px] font-mono pl-5">
-                  @Owner_helpbot
+                  {supportHandle}
                 </li>
               </ul>
             </div>
-
           </div>
-
         </div>
 
         {/* Bottom Bar */}
@@ -157,11 +173,11 @@ export const Footer: React.FC<FooterProps> = ({ onOpenInfo, onOpenAdminAccess, o
           <div>
             &copy; 2026 FlixVault. All rights reserved. Cinematic streaming catalog.
           </div>
-          
+
           <div className="flex items-center gap-4">
             <span>Secure UPI Payments · Instant Delivery</span>
             <span aria-hidden="true">·</span>
-            
+
             <button
               onClick={onOpenAdminAccess}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-zinc-400 hover:text-purple-300 hover:bg-purple-950/40 border border-purple-950/40 hover:border-purple-800/60 transition-all cursor-pointer font-medium"
@@ -172,7 +188,6 @@ export const Footer: React.FC<FooterProps> = ({ onOpenInfo, onOpenAdminAccess, o
             </button>
           </div>
         </div>
-
       </div>
     </footer>
   );
