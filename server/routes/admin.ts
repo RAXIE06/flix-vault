@@ -66,6 +66,7 @@ async function ensureFeaturedConsistency(excludeId?: string): Promise<void> {
     });
 
     if (!hasFeatured) {
+      // Pick first enabled movie and make it featured
       const firstActive = await MovieModel.findOne({
         isEnabled: true,
         ...(excludeId ? { id: { $ne: excludeId } } : {}),
@@ -77,6 +78,7 @@ async function ensureFeaturedConsistency(excludeId?: string): Promise<void> {
       }
     }
   } else {
+    // Memory store
     const hasFeatured = memoryStore.movies.some(
       (m: any) => m.isEnabled !== false && m.isFeatured && m.id !== excludeId
     );
@@ -119,6 +121,7 @@ adminRouter.post('/movies', async (req: Request, res: Response) => {
   try {
     const data = req.body;
 
+    // Validation
     if (!data.title?.trim()) {
       res.status(400).json({ error: 'Movie title is required.' });
       return;
@@ -139,6 +142,7 @@ adminRouter.post('/movies', async (req: Request, res: Response) => {
     const dbStatus = getDBStatus();
 
     if (dbStatus.connected) {
+      // If newly created movie is featured, un-feature all others
       if (isFeatured) {
         await MovieModel.updateMany({}, { isFeatured: false });
       }
@@ -151,6 +155,8 @@ adminRouter.post('/movies', async (req: Request, res: Response) => {
       });
 
       await newMovie.save();
+
+      // If no movie is featured, ensure consistency
       await ensureFeaturedConsistency();
 
       res.status(201).json({
@@ -159,6 +165,7 @@ adminRouter.post('/movies', async (req: Request, res: Response) => {
         message: 'Movie created successfully in MongoDB.',
       });
     } else {
+      // Memory Store
       if (isFeatured) {
         memoryStore.movies.forEach((m: any) => (m.isFeatured = false));
       }
@@ -216,6 +223,7 @@ adminRouter.put('/movies/:id', async (req: Request, res: Response) => {
         return;
       }
 
+      // Cleanup prior poster from MongoDB GridFS if replaced or removed
       if (
         existing.posterStorageId &&
         data.posterStorageId !== undefined &&
@@ -234,6 +242,7 @@ adminRouter.put('/movies/:id', async (req: Request, res: Response) => {
         { new: true, runValidators: true }
       );
 
+      // Ensure at least one active movie is featured
       await ensureFeaturedConsistency();
 
       res.json({
@@ -242,6 +251,7 @@ adminRouter.put('/movies/:id', async (req: Request, res: Response) => {
         message: 'Movie updated successfully in MongoDB.',
       });
     } else {
+      // Memory Store
       const idx = memoryStore.movies.findIndex((m: any) => m.id === id);
       if (idx === -1) {
         res.status(404).json({ error: 'Movie not found.' });
@@ -288,6 +298,7 @@ adminRouter.delete('/movies/:id', async (req: Request, res: Response) => {
         return;
       }
 
+      // Cleanup poster from MongoDB GridFS if present
       if (deleted.posterStorageId) {
         try {
           await deletePosterFromGridFS(deleted.posterStorageId);
@@ -296,6 +307,7 @@ adminRouter.delete('/movies/:id', async (req: Request, res: Response) => {
         }
       }
 
+      // If deleted was featured, elect another
       await ensureFeaturedConsistency();
 
       res.json({
@@ -355,6 +367,7 @@ adminRouter.post(
     try {
       const dbStatus = getDBStatus();
 
+      // Guard: Do not silently fallback to in-memory storage for production poster uploads
       if (!dbStatus.connected) {
         res.status(503).json({
           error: 'MongoDB connection required. Movie posters must be stored persistently in MongoDB GridFS.',
@@ -369,12 +382,14 @@ adminRouter.post(
         return;
       }
 
+      // Validate buffer magic bytes and size
       const validation = validateImageBuffer(file.buffer, file.mimetype);
       if (!validation.valid) {
         res.status(400).json({ error: validation.error });
         return;
       }
 
+      // Store in MongoDB GridFS
       const result = await storePosterInGridFS({
         buffer: file.buffer,
         originalFilename: file.originalname,
@@ -437,18 +452,21 @@ adminRouter.post(
         return;
       }
 
+      // Validate file
       const validation = validateImageBuffer(file.buffer, file.mimetype);
       if (!validation.valid) {
         res.status(400).json({ error: validation.error });
         return;
       }
 
+      // Find movie
       const movie = await MovieModel.findOne({ id });
       if (!movie) {
         res.status(404).json({ error: 'Movie not found.' });
         return;
       }
 
+      // Delete old poster from GridFS if replacing
       if (movie.posterStorageId) {
         try {
           await deletePosterFromGridFS(movie.posterStorageId);
@@ -457,6 +475,7 @@ adminRouter.post(
         }
       }
 
+      // Store in GridFS
       const result = await storePosterInGridFS({
         buffer: file.buffer,
         originalFilename: file.originalname,
@@ -464,6 +483,7 @@ adminRouter.post(
         movieId: id,
       });
 
+      // Update movie document
       movie.posterStorageId = result.fileId;
       movie.customPosterUrl = `/api/movies/${id}/poster?v=${Date.now()}`;
       movie.posterContentType = result.contentType;
@@ -598,6 +618,7 @@ adminRouter.patch('/movies/:id/toggle', async (req: Request, res: Response) => {
 
       movie.isEnabled = movie.isEnabled === false ? true : false;
       await movie.save();
+
       await ensureFeaturedConsistency();
 
       res.json({ success: true, movie });
@@ -672,12 +693,14 @@ adminRouter.get('/orders', async (_req: Request, res: Response) => {
     const now = new Date();
 
     if (dbStatus.connected) {
+      // Auto-update expired pending orders in MongoDB
       await OrderModel.updateMany(
         { status: 'pending', expiresAt: { $lt: now } },
         { $set: { status: 'expired' } }
       );
       orders = await OrderModel.find({}).sort({ createdAt: -1 }).limit(50).lean();
     } else {
+      // Auto-update expired pending orders in memory
       memoryStore.orders.forEach((o: any) => {
         if (o.status === 'pending' && new Date(o.expiresAt) < now) {
           o.status = 'expired';
@@ -686,11 +709,10 @@ adminRouter.get('/orders', async (_req: Request, res: Response) => {
       orders = [...memoryStore.orders].reverse();
     }
 
+    // Ensure safe masking of UTRs
     const sanitizedOrders = orders.map((o: any) => ({
       ...o,
-      maskedUtr:
-        o.maskedUtr ||
-        (o.matchedUtr ? maskUtr(o.matchedUtr) : o.userUtr ? maskUtr(o.userUtr) : undefined),
+      maskedUtr: o.maskedUtr || (o.matchedUtr ? maskUtr(o.matchedUtr) : o.userUtr ? maskUtr(o.userUtr) : undefined),
     }));
 
     res.json({ orders: sanitizedOrders, count: sanitizedOrders.length });
@@ -742,17 +764,16 @@ adminRouter.post('/orders/:orderId/verify', async (req: Request, res: Response) 
       return;
     }
 
+    // Run scan to fetch recent emails and check if this order matches
     const scanResult = await runPaymentVerificationScan(25);
     const updatedOrder = await findOrderById(orderId);
 
     res.json({
       success: updatedOrder?.status === 'verified',
-      order: updatedOrder
-        ? {
-            ...updatedOrder,
-            maskedUtr: updatedOrder.maskedUtr || maskUtr(updatedOrder.matchedUtr),
-          }
-        : null,
+      order: updatedOrder ? {
+        ...updatedOrder,
+        maskedUtr: updatedOrder.maskedUtr || maskUtr(updatedOrder.matchedUtr),
+      } : null,
       scanResult,
     });
   } catch (err: any) {
@@ -852,7 +873,7 @@ adminRouter.post('/orders/simulate-alert-verification', async (req: Request, res
 adminRouter.get('/upi-config', async (_req: Request, res: Response) => {
   try {
     const dbStatus = getDBStatus();
-    let upiConfig: any = DEFAULT_UPI_CONFIG;
+    let upiConfig = DEFAULT_UPI_CONFIG;
 
     if (dbStatus.connected) {
       const settings = await StorefrontSettingsModel.findOne({ key: 'global' }).lean();
@@ -871,8 +892,6 @@ adminRouter.get('/upi-config', async (_req: Request, res: Response) => {
         ...upiConfig,
         upiVpa: resolved.upiVpa,
         payeeName: resolved.payeeName,
-        qrOptions: Array.isArray(upiConfig.qrOptions) ? upiConfig.qrOptions : [],
-        supportUrl: upiConfig.supportUrl || 'https://t.me/Owner_helpbot',
       },
     });
   } catch (err: any) {
@@ -880,10 +899,10 @@ adminRouter.get('/upi-config', async (_req: Request, res: Response) => {
   }
 });
 
-// PUT /api/admin/upi-config: Update UPI payment configuration + Multiple QRs
+// PUT /api/admin/upi-config: Update UPI payment configuration
 adminRouter.put('/upi-config', async (req: Request, res: Response) => {
   try {
-    const { upiVpa, payeeName, qrOptions, supportUrl } = req.body || {};
+    const { upiVpa, payeeName } = req.body || {};
 
     const vpaValidation = validateUpiVpa(upiVpa);
     if (!vpaValidation.isValid || !vpaValidation.vpa) {
@@ -891,31 +910,12 @@ adminRouter.put('/upi-config', async (req: Request, res: Response) => {
       return;
     }
 
-    const normalizedQrOptions = Array.isArray(qrOptions)
-      ? qrOptions.map((item: any, idx: number) => ({
-          id: String(item.id || `qr-${idx + 1}`),
-          provider: item.provider || 'custom',
-          label: String(item.label || `QR ${idx + 1}`),
-          upiVpa: String(item.upiVpa || vpaValidation.vpa).trim(),
-          payeeName: String(item.payeeName || payeeName || 'FlixVault Cinema').trim(),
-          qrImageUrl: item.qrImageUrl ? String(item.qrImageUrl) : '',
-          isActive: item.isActive !== false,
-          limitReached: !!item.limitReached,
-          priority: typeof item.priority === 'number' ? item.priority : idx + 1,
-          note: item.note ? String(item.note) : '',
-        }))
-      : [];
-
     const dbStatus = getDBStatus();
-    const upiConfig: any = {
+    const upiConfig = {
       upiVpa: vpaValidation.vpa,
       payeeName: (payeeName || 'FlixVault Cinema').trim(),
       paiseMinRange: 1,
       paiseMaxRange: 99,
-      qrOptions: normalizedQrOptions,
-      supportUrl: typeof supportUrl === 'string' && supportUrl.trim()
-        ? supportUrl.trim()
-        : 'https://t.me/Owner_helpbot',
     };
 
     if (dbStatus.connected) {
@@ -938,6 +938,7 @@ adminRouter.put('/upi-config', async (req: Request, res: Response) => {
 // Phase 3A: Gmail IMAP & FamPay Diagnostic Endpoints
 // =============================================================================
 
+// GET /api/admin/gmail/status: Retrieve safe Gmail IMAP configuration status
 adminRouter.get('/gmail/status', (_req: Request, res: Response) => {
   try {
     const status = getSafeGmailConfigStatus();
@@ -947,6 +948,7 @@ adminRouter.get('/gmail/status', (_req: Request, res: Response) => {
   }
 });
 
+// POST /api/admin/gmail/test-connection: Verify connection to Gmail IMAP server over SSL
 adminRouter.post('/gmail/test-connection', async (_req: Request, res: Response) => {
   try {
     const result = await testGmailImapConnection();
@@ -961,6 +963,7 @@ adminRouter.post('/gmail/test-connection', async (_req: Request, res: Response) 
   }
 });
 
+// POST /api/admin/gmail/diagnose-parser: Test parser against a sample or synthetic email
 adminRouter.post('/gmail/diagnose-parser', (req: Request, res: Response) => {
   try {
     const { from, subject, text, html, date } = req.body || {};
@@ -988,6 +991,7 @@ adminRouter.post('/gmail/diagnose-parser', (req: Request, res: Response) => {
   }
 });
 
+// GET /api/admin/gmail/recent-alerts: Safely check recent inbox headers/diagnostics
 adminRouter.get('/gmail/recent-alerts', async (req: Request, res: Response) => {
   try {
     const limit = parseInt((req.query.limit as string) || '10', 10);
