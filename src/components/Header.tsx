@@ -1,5 +1,5 @@
 import React from 'react';
-import { Film, Sparkles, Lock, Megaphone, Package } from 'lucide-react';
+import { Film, Sparkles, Lock, Megaphone, Package, LifeBuoy } from 'lucide-react';
 
 interface HeaderProps {
   hasSecondaryMovies: boolean;
@@ -60,7 +60,6 @@ export const Header: React.FC<HeaderProps> = ({
       <header className="sticky top-0 z-40 w-full bg-[#08070d]/95 backdrop-blur-md border-b border-purple-950/40">
         <div className="max-w-5xl mx-auto px-4 sm:px-6">
           <div className="flex items-center justify-between h-14 sm:h-16">
-            
             {/* Logo */}
             <button
               onClick={() => onNavigate('featured-showcase')}
@@ -76,10 +75,10 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
 
             {/* Navigation */}
-            <div className="flex items-center gap-2 sm:gap-3 text-xs font-medium">
+            <div className="flex items-center gap-1.5 sm:gap-2.5 text-xs font-medium">
               <button
                 onClick={() => onNavigate('featured-showcase')}
-                className="text-zinc-300 hover:text-white transition-colors cursor-pointer hidden xs:inline"
+                className="text-zinc-300 hover:text-white transition-colors cursor-pointer hidden md:inline"
               >
                 Featured
               </button>
@@ -87,24 +86,38 @@ export const Header: React.FC<HeaderProps> = ({
               {hasSecondaryMovies && (
                 <button
                   onClick={() => onNavigate('secondary-collection')}
-                  className="text-zinc-400 hover:text-purple-300 transition-colors cursor-pointer hidden xs:inline"
+                  className="text-zinc-400 hover:text-purple-300 transition-colors cursor-pointer hidden md:inline"
                 >
                   Collection
                 </button>
               )}
 
-              {/* My Orders */}
+              {/* Prominent My Orders Button */}
               {onOpenMyOrders && (
                 <button
                   onClick={onOpenMyOrders}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-zinc-300 hover:text-white hover:bg-purple-950/40 border border-purple-950/40 hover:border-purple-800/60 transition-all cursor-pointer font-medium text-xs"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/35 text-purple-200 hover:text-white border border-purple-500/50 transition-all cursor-pointer font-semibold text-xs shadow-sm"
                   title="View my purchased movies"
                   aria-label="View my purchases"
                 >
-                  <Package className="w-3 h-3 text-purple-400" />
+                  <Package className="w-3.5 h-3.5 text-purple-300" />
                   <span>My Orders</span>
                 </button>
               )}
+
+              {/* Support Team Button */}
+              <a
+                href="https://t.me/Owner_helpbot"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-950/50 hover:bg-emerald-900/60 text-emerald-300 hover:text-emerald-200 border border-emerald-700/50 transition-all font-semibold text-xs"
+                title="Contact Support Team on Telegram"
+                aria-label="Support Team"
+              >
+                <LifeBuoy className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Support Team</span>
+                <span className="sm:hidden">Support</span>
+              </a>
 
               <span className="hidden lg:inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono tracking-wider bg-purple-950/80 border border-purple-800/40 text-purple-300">
                 <Sparkles className="w-2.5 h-2.5 text-purple-400" />
@@ -114,7 +127,7 @@ export const Header: React.FC<HeaderProps> = ({
               {onOpenAdminAccess && (
                 <button
                   onClick={onOpenAdminAccess}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-zinc-400 hover:text-purple-300 hover:bg-purple-950/40 border border-purple-950/40 hover:border-purple-800/60 transition-all cursor-pointer font-medium text-xs"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-zinc-400 hover:text-purple-300 hover:bg-purple-950/40 border border-purple-950/40 hover:border-purple-800/60 transition-all cursor-pointer font-medium text-xs"
                   title="Open Admin Access Portal"
                   aria-label="Open Admin Access Portal"
                 >
@@ -123,7 +136,6 @@ export const Header: React.FC<HeaderProps> = ({
                 </button>
               )}
             </div>
-
           </div>
         </div>
       </header>
