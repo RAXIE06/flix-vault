@@ -1,10 +1,8 @@
 /**
- * FamPay Email Alert Diagnostic Parser
- * Now supports Slice Bank payment alerts as well.
+ * FamPay / FamApp / Slice Email Alert Diagnostic Parser
  *
- * Implements strict, defensive parsing of incoming payment alerts.
- * - Does not assume unvalidated formats.
- * - Extracts sender, status, amount, currency, UTR, and timestamp.
+ * Implements strict, defensive parsing of incoming payment alerts for manual UTR verification.
+ * - Extracts sender, status, amount, currency, 12-digit UTR, and timestamp.
  * - Enforces verified sender allowlist (FamApp / FamPay / Slice).
  * - Flags unrecognized emails or missing fields with explicit limitations.
  * - Never treats arbitrary strings as payment proof.
@@ -45,7 +43,7 @@ export interface FamPayDiagnosticResult {
   parseConfidence: ParseConfidence;
   missingFields: string[];
   limitations: string[];
-  detectedProvider?: 'famapp' | 'fampay' | 'slice' | 'unknown'; // NEW
+  detectedProvider?: 'famapp' | 'fampay' | 'slice' | 'unknown';
 }
 
 /**
@@ -61,7 +59,7 @@ export function extractEmailAddress(rawSender: string = ''): string {
 }
 
 /**
- * NEW: Detect provider from sender address
+ * Detect provider from sender address
  */
 export function detectProvider(senderAddress: string): 'famapp' | 'fampay' | 'slice' | 'unknown' {
   const s = (senderAddress || '').toLowerCase();
@@ -72,8 +70,7 @@ export function detectProvider(senderAddress: string): 'famapp' | 'fampay' | 'sl
 }
 
 /**
- * Checks if sender matches configured verified senders
- * Now includes Slice Bank.
+ * Checks if sender matches configured verified senders (FamApp / FamPay / Slice)
  */
 export function isSenderVerified(
   senderAddress: string,
@@ -86,7 +83,6 @@ export function isSenderVerified(
   const normalized = senderAddress.toLowerCase().trim();
   const canonicalSender = normalized.replace('no-replay@', 'no-reply@');
 
-  // If user explicitly configured verified senders in env (comma-separated)
   if (configuredSender && configuredSender.trim()) {
     const configuredList = configuredSender
       .split(',')
@@ -111,7 +107,6 @@ export function isSenderVerified(
     }
   }
 
-  // Official FamApp / FamPay verified notification senders
   if (
     canonicalSender === 'no-reply@famapp.in' ||
     normalized === 'no-replay@famapp.in' ||
@@ -126,7 +121,6 @@ export function isSenderVerified(
     return true;
   }
 
-  // NEW: Slice Bank verified senders
   if (
     canonicalSender.endsWith('@slice.bank.in') ||
     canonicalSender === 'noreply@slice.bank.in' ||
@@ -159,20 +153,17 @@ export function stripHtml(html: string = ''): string {
 
 /**
  * Detects payment status from subject and content
- * Slice-specific: "Received ₹X in your slice account" -> SUCCESS
- *                 "₹X debited from your slice account" -> FAILED (money out)
  */
 export function detectPaymentStatus(text: string, subject: string): PaymentDetectedStatus {
   const combined = `${subject} ${text}`.toLowerCase();
 
-  // NEW: Slice-specific debit detection (money OUT, not a payment TO us)
-  // Slice debit emails use "debited from your slice account"
-  if (/debited\s+from\s+your\s+slice\s+account/i.test(combined) ||
-      /₹\s*[\d.]+\s*debited/i.test(combined)) {
+  if (
+    /debited\s+from\s+your\s+slice\s+account/i.test(combined) ||
+    /₹\s*[\d.]+\s*debited/i.test(combined)
+  ) {
     return 'FAILED';
   }
 
-  // Explicit failure signals
   if (
     combined.includes('failed') ||
     combined.includes('declined') ||
@@ -184,7 +175,6 @@ export function detectPaymentStatus(text: string, subject: string): PaymentDetec
     return 'FAILED';
   }
 
-  // Explicit refund or reversal signals
   if (
     combined.includes('refund') ||
     combined.includes('reversed') ||
@@ -194,7 +184,6 @@ export function detectPaymentStatus(text: string, subject: string): PaymentDetec
     return 'REFUND';
   }
 
-  // Explicit pending signals
   if (
     combined.includes('pending') ||
     combined.includes('in progress') ||
@@ -204,13 +193,10 @@ export function detectPaymentStatus(text: string, subject: string): PaymentDetec
     return 'PENDING';
   }
 
-  // NEW: Slice-specific credit detection
-  // "Received ₹9.05 in your slice account" -> SUCCESS
   if (/received\s+₹\s*[\d.]+\s+in\s+your\s+slice\s+account/i.test(combined)) {
     return 'SUCCESS';
   }
 
-  // Explicit success signals (FamPay + generic)
   if (
     combined.includes('received') ||
     combined.includes('credited') ||
@@ -263,15 +249,12 @@ export function extractAmount(text: string): ParsedAmount | null {
 }
 
 /**
- * Extracts standard 12-digit UPI UTR or payment reference.
- * Extended to also look for Slice-specific transaction references.
+ * Extracts standard 12-digit UPI UTR or transaction reference.
  */
 export function extractUtr(text: string): string | null {
   const labeledPatterns: RegExp[] = [
-    // FamPay / standard UPI UTR
     /(?:UTR|UPI\s*(?:Ref|Reference)(?:\s*(?:No|Number))?|Ref\s*(?:No|Number)?|RRN|Txn\s*ID|Transaction\s*ID)[:\s#-]*([0-9]{12})/i,
     /(?:UTR|UPI\s*(?:Ref|Reference))[:\s#-]*([A-Za-z0-9]{12,24})/i,
-    // NEW: Slice-specific transaction reference patterns
     /(?:Transaction\s*(?:ID|No|Number)|Txn\s*(?:ID|No)|Reference\s*(?:ID|No)|Ref\s*No|RRN|UTR)[:\s#-]*([A-Za-z0-9]{8,24})/i,
   ];
 
@@ -282,17 +265,12 @@ export function extractUtr(text: string): string | null {
       if (/^\d{12}$/.test(candidate)) {
         return candidate;
       }
-      if (/^[A-Za-z0-9]{12,24}$/.test(candidate)) {
-        return candidate;
-      }
-      // NEW: Slice refs can be 8+ alphanumeric
       if (/^[A-Za-z0-9]{8,24}$/.test(candidate)) {
         return candidate;
       }
     }
   }
 
-  // Secondary check: standalone 12-digit numeric reference near transaction context
   const lines = text.split('\n');
   for (const line of lines) {
     if (/(?:ref|utr|upi|txn|bank|transfer|id)/i.test(line)) {
@@ -365,7 +343,6 @@ export function parsePaymentAlert(
   const isVerified = isSenderVerified(senderAddress, configuredSender);
   const provider = detectProvider(senderAddress);
 
-  // NEW: Include slice in candidate detection
   const isCandidate =
     isVerified ||
     senderAddress.includes('famapp') ||
@@ -426,12 +403,6 @@ export function parsePaymentAlert(
     limitations.push(
       '12-digit UTR or transaction reference was not found in the email content.'
     );
-    // NEW: Slice fallback note — paymentVerifier may verify by amount+time if only 1 pending order
-    if (provider === 'slice') {
-      limitations.push(
-        'Slice emails often lack UTR. Verification may fall back to amount + time-window matching if exactly one matching pending order exists.'
-      );
-    }
   }
 
   let parseConfidence: ParseConfidence = 'UNRECOGNIZED';
@@ -439,16 +410,10 @@ export function parsePaymentAlert(
     parseConfidence = 'UNRECOGNIZED';
   } else if (detectedStatus === 'SUCCESS' && detectedAmount && detectedUtr) {
     parseConfidence = 'HIGH';
-  } else if (detectedStatus === 'SUCCESS' && detectedAmount && provider === 'slice') {
-    // NEW: Slice can be HIGH/MEDIUM even without UTR (amount + time fallback)
-    parseConfidence = 'MEDIUM';
-    limitations.push(
-      'Slice email recognized, but UTR missing. Verification will use amount + time-window matching with single-pending-order safeguard.'
-    );
   } else if (detectedAmount || detectedUtr) {
     parseConfidence = 'MEDIUM';
     limitations.push(
-      'Email format partially recognized, but required fields are missing.'
+      'Email format partially recognized, but required UTR or amount fields are missing.'
     );
   } else {
     parseConfidence = 'UNRECOGNIZED';
