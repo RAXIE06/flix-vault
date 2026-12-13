@@ -1,258 +1,384 @@
-export interface Movie {
-  id: string;
-  title: string;
-  year: number;
-  genres: string[];
-  duration: string;
-  rating: string;
-  director: string;
-  cast: string[];
-  synopsis: string;
-  tagline: string;
-  priceSample: string; // e.g. "₹149"
-  priceNumeric?: number; // Base price number e.g. 149
-  accessType: 'pay_per_movie';
-  accessLabel: string; // e.g. "Pay per Movie · ₹149"
-  resolution: '480p' | '720p' | '1080p' | '2K' | '4K' | '8K';
-  audio: 'Dolby Atmos' | '5.1 Surround';
-  languages?: string[]; // Multiple languages (Hindi, English, Tamil, etc.)
-  posterAspectRatio?: '2:3' | '16:9' | '1:1' | '4:5'; // Poster display aspect ratio
-  isFeatured?: boolean;
-  isEnabled?: boolean; // Controls whether this movie is published to the public storefront
-  telegramChannelId?: string; // Associated private Telegram delivery channel ID / handle
-  customPosterUrl?: string; // Optional custom poster image URL or data URI
-  posterStorageId?: string; // MongoDB GridFS ObjectId storage reference
-  posterContentType?: string; // e.g. "image/jpeg", "image/png"
-  posterSize?: number; // File size in bytes
-  posterUpdatedAt?: string;
-  artwork: {
-    bgGradient: string;
-    glowColor: string;
-    accentColor: string;
-    motif: 'nebula' | 'cyberpunk' | 'noir' | 'archive' | 'quantum' | 'deepsea' | 'solaris' | 'monolith';
-  };
+import {
+  Movie,
+  TelegramConfig,
+  UpiPaymentOrder,
+  UpiConfig,
+  GmailConfigStatus,
+  GmailConnectionTestResult,
+  FamPayDiagnosticResult,
+  DiagnosticEmailSummary,
+  PaymentVerificationScanResponse,
+  PosterUploadResponse,
+} from '../types';
+
+const TOKEN_KEY = 'flixvault_admin_token';
+
+function getStoredToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
 }
 
-export interface PosterUploadResponse {
-  success: boolean;
-  fileId: string;
-  posterUrl: string;
-  contentType: string;
-  size: number;
-  filename: string;
-  message?: string;
+function setStoredToken(token: string | null) {
+  try {
+    if (token) {
+      localStorage.setItem(TOKEN_KEY, token);
+    } else {
+      localStorage.removeItem(TOKEN_KEY);
+    }
+  } catch {
+    // Ignore
+  }
 }
 
-export interface UpiOrderDiagnostics {
-  uriScheme: string;
-  maskedVpa: string;
-  exactAmount: string;
-  currency: string;
-  orderReference: string;
-  transactionNote: string;
-  uriSample: string;
+async function fetchWithAuth(url: string, options: RequestInit = {}): Promise<Response> {
+  const token = getStoredToken();
+  const headers = new Headers(options.headers || {});
+
+  if (!(options.body instanceof FormData)) {
+    if (!headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+  }
+
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
+  return fetch(url, {
+    ...options,
+    headers,
+    credentials: 'include',
+  });
 }
 
-export interface UpiPaymentOrder {
-  orderId: string;
-  movieId: string;
-  movieTitle: string;
-  originalPrice: number;
-  payableAmount: number;
-  expectedAmountPaise?: number;
-  currency: 'INR';
-  status: 'pending' | 'verified' | 'expired' | 'failed' | 'needs_review';
-  telegramChannelId?: string;
-  telegramInviteLink?: string;
-  upiVpa: string;
-  upiPayeeName: string;
-  upiPaymentUri: string;
-  expiresAt: string;
-  createdAt: string;
-  matchedAmountPaise?: number;
-  matchedAmountRupees?: number;
-  matchedUtr?: string;
-  maskedUtr?: string;
-  fampayTxnId?: string;
-  paymentTimestamp?: string;
-  verifiedAt?: string;
-  verificationReason?: string;
-  verificationSource?: string;
-  diagnostics?: UpiOrderDiagnostics;
+async function parseResponse<T = any>(res: Response, defaultError: string): Promise<T> {
+  const contentType = res.headers.get('content-type') || '';
+  const isJson = contentType.includes('application/json');
+
+  if (isJson) {
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || data.message || `${defaultError} (HTTP ${res.status})`);
+    }
+    return data;
+  }
+
+  const rawText = await res.text().catch(() => '');
+  const cleanSnippet = rawText
+    ? rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150)
+    : res.statusText || 'Unexpected non-JSON response';
+
+  if (!res.ok) {
+    throw new Error(`${defaultError} (HTTP ${res.status}: ${cleanSnippet})`);
+  }
+
+  return { success: true, text: rawText } as unknown as T;
 }
 
-export interface PaymentVerificationScanResponse {
-  success: boolean;
-  scannedEmailsCount: number;
-  ordersVerifiedCount: number;
-  ordersNeedsReviewCount: number;
-  duplicatesRejectedCount: number;
-  details: Array<{
+export const api = {
+  // ========== PUBLIC ==========
+  async getPublicMovies(): Promise<{ movies: Movie[]; storage: string }> {
+    const res = await fetch('/api/movies', { credentials: 'include' });
+    return parseResponse(res, 'Failed to load movies');
+  },
+
+  async getPublicSettings(): Promise<{ featuredMovieId: string; storefrontMaxTitles: number; upiConfig?: any }> {
+    const res = await fetch('/api/settings', { credentials: 'include' });
+    return parseResponse(res, 'Failed to load storefront settings');
+  },
+
+  async checkHealth(): Promise<{ status: string; database: any; paymentMode?: string }> {
+    const res = await fetch('/api/health', { credentials: 'include' });
+    return parseResponse(res, 'Health check failed');
+  },
+
+  // ========== UPI ORDERS ==========
+  async createUpiOrder(movieId: string): Promise<{ success: boolean; order: UpiPaymentOrder }> {
+    const res = await fetch('/api/orders/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ movieId }),
+    });
+    return parseResponse(res, 'Failed to generate UPI payment order');
+  },
+
+  async getOrderStatus(orderId: string): Promise<UpiPaymentOrder> {
+    const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
+      credentials: 'include',
+    });
+    return parseResponse(res, 'Failed to retrieve order status');
+  },
+
+  // ========== ADMIN AUTH ==========
+  async loginAdmin(accessCode: string): Promise<{ success: boolean; token?: string }> {
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accessCode }),
+      credentials: 'include',
+    });
+
+    const data = await parseResponse<{ success: boolean; token?: string }>(
+      res,
+      'Invalid access code'
+    );
+
+    if (data.token) setStoredToken(data.token);
+    return data;
+  },
+
+  async logoutAdmin(): Promise<void> {
+    setStoredToken(null);
+    try {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+    } catch {
+      // Ignore
+    }
+  },
+
+  async checkAdminSession(): Promise<boolean> {
+    try {
+      const res = await fetchWithAuth('/api/auth/me');
+      if (!res.ok) return false;
+      const ct = res.headers.get('content-type') || '';
+      if (!ct.includes('application/json')) return false;
+      const data = await res.json();
+      return !!data.authenticated;
+    } catch {
+      return false;
+    }
+  },
+
+  // ========== ADMIN DB ==========
+  async getDbStatus(): Promise<{ success: boolean; dbStatus: any }> {
+    const res = await fetchWithAuth('/api/admin/db/status');
+    return parseResponse(res, 'Failed to retrieve database status');
+  },
+
+  async retryDbConnection(): Promise<{ success: boolean; dbStatus: any; error?: string }> {
+    const res = await fetchWithAuth('/api/admin/db/retry', { method: 'POST' });
+    return parseResponse(res, 'Failed to retry database connection');
+  },
+
+  // ========== ADMIN MOVIES ==========
+  async getAdminMovies(): Promise<{ movies: Movie[]; storage: string }> {
+    const res = await fetchWithAuth('/api/admin/movies');
+    return parseResponse(res, 'Failed to fetch admin movies');
+  },
+
+  async createMovie(movie: Partial<Movie>): Promise<Movie> {
+    const res = await fetchWithAuth('/api/admin/movies', {
+      method: 'POST',
+      body: JSON.stringify(movie),
+    });
+    const data = await parseResponse<{ movie: Movie }>(res, 'Failed to create movie');
+    return data.movie;
+  },
+
+  async updateMovie(id: string, movie: Partial<Movie>): Promise<Movie> {
+    const res = await fetchWithAuth(`/api/admin/movies/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(movie),
+    });
+    const data = await parseResponse<{ movie: Movie }>(res, 'Failed to update movie');
+    return data.movie;
+  },
+
+  async deleteMovie(id: string): Promise<void> {
+    const res = await fetchWithAuth(`/api/admin/movies/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    await parseResponse(res, 'Failed to delete movie');
+  },
+
+  async setFeaturedMovie(id: string): Promise<Movie> {
+    const res = await fetchWithAuth(`/api/admin/movies/${encodeURIComponent(id)}/feature`, {
+      method: 'PATCH',
+    });
+    const data = await parseResponse<{ movie: Movie }>(res, 'Failed to set featured movie');
+    return data.movie;
+  },
+
+  async toggleMovieStatus(id: string): Promise<Movie> {
+    const res = await fetchWithAuth(`/api/admin/movies/${encodeURIComponent(id)}/toggle`, {
+      method: 'PATCH',
+    });
+    const data = await parseResponse<{ movie: Movie }>(res, 'Failed to toggle movie status');
+    return data.movie;
+  },
+
+  // ========== ADMIN SETTINGS ==========
+  async getAdminSettings(): Promise<{ settings: any; database: any }> {
+    const res = await fetchWithAuth('/api/admin/settings');
+    return parseResponse(res, 'Failed to load admin settings');
+  },
+
+  async updateAdminSettings(settings: Partial<TelegramConfig> | any): Promise<any> {
+    const res = await fetchWithAuth('/api/admin/settings', {
+      method: 'PUT',
+      body: JSON.stringify(settings),
+    });
+    const data = await parseResponse<{ settings: any }>(res, 'Failed to update settings');
+    return data.settings;
+  },
+
+  // ========== ADMIN ORDERS ==========
+  async getAdminOrders(): Promise<{ orders: UpiPaymentOrder[]; count: number }> {
+    const res = await fetchWithAuth('/api/admin/orders');
+    return parseResponse(res, 'Failed to load orders');
+  },
+
+  // ========== UPI CONFIG ==========
+  async getUpiConfig(): Promise<{ upiConfig: UpiConfig }> {
+    const res = await fetchWithAuth('/api/admin/upi-config');
+    return parseResponse(res, 'Failed to load UPI configuration');
+  },
+
+  async updateUpiConfig(upiConfig: Partial<UpiConfig>): Promise<{ success: boolean; upiConfig: UpiConfig }> {
+    const res = await fetchWithAuth('/api/admin/upi-config', {
+      method: 'PUT',
+      body: JSON.stringify(upiConfig),
+    });
+    return parseResponse(res, 'Failed to update UPI configuration');
+  },
+
+  // ========== GMAIL ==========
+  async getGmailStatus(): Promise<GmailConfigStatus> {
+    const res = await fetchWithAuth('/api/admin/gmail/status');
+    return parseResponse(res, 'Failed to load Gmail status');
+  },
+
+  async testGmailConnection(): Promise<GmailConnectionTestResult> {
+    const res = await fetchWithAuth('/api/admin/gmail/test-connection', { method: 'POST' });
+    return parseResponse(res, 'Gmail connection test failed');
+  },
+
+  async diagnoseGmailParser(payload: {
+    from?: string;
+    subject?: string;
+    text?: string;
+    html?: string;
+    date?: string;
+  }): Promise<{ success: boolean; result: FamPayDiagnosticResult }> {
+    const res = await fetchWithAuth('/api/admin/gmail/diagnose-parser', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return parseResponse(res, 'Diagnostic parse failed');
+  },
+
+  async getRecentEmailAlerts(limit: number = 10): Promise<{
     success: boolean;
-    orderId: string;
-    status: string;
-    reason: string;
-    matchedAmountPaise?: number;
-    expectedAmountPaise?: number;
-    maskedUtr?: string;
-    fampayTxnId?: string;
-  }>;
-  durationMs: number;
-  error?: string;
-}
+    count: number;
+    emails: DiagnosticEmailSummary[];
+    error?: string;
+  }> {
+    const res = await fetchWithAuth(`/api/admin/gmail/recent-alerts?limit=${limit}`);
+    return parseResponse(res, 'Failed to load email alerts');
+  },
 
-export interface UpiConfig {
-  upiVpa: string;
-  payeeName: string;
-  paiseMinRange: number;
-  paiseMaxRange: number;
-}
+  // ========== PAYMENT VERIFICATION ==========
+  async verifyPayments(limit: number = 20): Promise<PaymentVerificationScanResponse> {
+    const res = await fetchWithAuth('/api/admin/orders/verify-payments', {
+      method: 'POST',
+      body: JSON.stringify({ limit }),
+    });
+    return parseResponse(res, 'Payment verification failed');
+  },
 
-export interface TelegramConfig {
-  botUsername: string;
-  botConfigured: boolean;
-  channelNamePlaceholder: string;
-  webhookStatus: 'Pending Server Integration' | 'Active' | 'Disconnected';
-  adminNotes: string;
-}
+  async verifySpecificOrder(orderId: string): Promise<{
+    success: boolean;
+    order: UpiPaymentOrder | null;
+    scanResult: PaymentVerificationScanResponse;
+  }> {
+    const res = await fetchWithAuth(`/api/admin/orders/${orderId}/verify`, {
+      method: 'POST',
+    });
+    return parseResponse(res, 'Order verification failed');
+  },
 
-export type SortOption = 'latest' | 'oldest' | 'title-asc' | 'title-desc';
+  async resolveOrderReview(
+    orderId: string,
+    action: 'approve' | 'reject',
+    note?: string,
+    utr?: string
+  ): Promise<{ success: boolean; order: UpiPaymentOrder }> {
+    const res = await fetchWithAuth(`/api/admin/orders/${orderId}/resolve-review`, {
+      method: 'POST',
+      body: JSON.stringify({ action, note, utr }),
+    });
+    return parseResponse(res, 'Failed to update review status');
+  },
 
-export interface InfoModalContent {
-  title: string;
-  type: 'about' | 'contact' | 'terms' | 'privacy';
-}
+  async simulateAlertVerification(payload: {
+    from?: string;
+    subject?: string;
+    text?: string;
+    html?: string;
+    date?: string;
+    orderId?: string;
+  }): Promise<{
+    success: boolean;
+    parsedAlert: FamPayDiagnosticResult;
+    verificationResult: any;
+    order: UpiPaymentOrder;
+  }> {
+    const res = await fetchWithAuth('/api/admin/orders/simulate-alert-verification', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return parseResponse(res, 'Simulation failed');
+  },
 
-export interface GmailConfigStatus {
-  configured: boolean;
-  host: string;
-  port: number;
-  userMasked: string;
-  verifiedSender: string;
-  phase: string;
-  autoVerificationActive: boolean;
-}
+  // ========== POSTER UPLOAD (Base64) ==========
+  async uploadMoviePoster(
+    movieId: string,
+    file: File
+  ): Promise<{
+    success: boolean;
+    movie: Movie;
+    posterUrl: string;
+    message: string;
+  }> {
+    // Convert file to base64 data URL
+    const imageBase64 = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(new Error('Failed to read file'));
+      reader.readAsDataURL(file);
+    });
 
-export interface SenderCheckInspection {
-  transactionAmount: {
-    amountInRupees: number;
-    amountInPaise: number;
-    currency: 'INR';
-    rawText: string;
-  } | null;
-  transactionId: string | null;
-  utr: string | null;
-  paymentStatus: string;
-  timestamp: string | null;
-  payerName: string | null;
-  confidence: string;
-  subject: string;
-  exactSender: string;
-  missingFields: string[];
-}
+    const res = await fetchWithAuth(
+      `/api/admin/movies/${encodeURIComponent(movieId)}/poster`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          imageBase64,
+          filename: file.name,
+          contentType: file.type || 'image/jpeg',
+        }),
+      }
+    );
 
-export interface SenderCheckResult {
-  exactSenderConfigured: string;
-  foundInMailbox: boolean;
-  matchingEmailsCount: number;
-  latestAlertInspection: SenderCheckInspection | null;
-}
+    return parseResponse(res, 'Failed to upload poster');
+  },
 
-export interface GmailConnectionTestResult {
-  success: boolean;
-  message: string;
-  durationMs: number;
-  mailbox?: {
-    messagesTotal?: number;
-    unseen?: number;
-    uidNext?: number;
-  };
-  senderCheck?: SenderCheckResult;
-  ordersMarkedPaid: number;
-  error?: string;
-}
+  // Legacy method — kept for compatibility
+  async uploadPoster(file: File): Promise<PosterUploadResponse> {
+    throw new Error('Use uploadMoviePoster(movieId, file) instead');
+  },
 
-export interface FamPayDiagnosticResult {
-  isFamPayCandidate: boolean;
-  isVerifiedSender: boolean;
-  senderAddress: string;
-  subject: string;
-  detectedStatus: 'SUCCESS' | 'FAILED' | 'PENDING' | 'REFUND' | 'UNKNOWN';
-  detectedAmount: {
-    amountInRupees: number;
-    amountInPaise: number;
-    currency: 'INR';
-    rawText: string;
-  } | null;
-  detectedUtr: string | null;
-  detectedTimestamp: string | null;
-  payerVpa: string | null;
-  payerName: string | null;
-  fampayTxnId: string | null;
-  parseConfidence: 'HIGH' | 'MEDIUM' | 'LOW' | 'UNRECOGNIZED';
-  missingFields: string[];
-  limitations: string[];
-}
-
-export interface DiagnosticEmailSummary {
-  uid: number;
-  date: string | null;
-  from: string;
-  subject: string;
-  detectedStatus: string;
-  detectedAmount: { amountInRupees: number; amountInPaise: number } | null;
-  detectedUtr: string | null;
-  parseConfidence: string;
-  isVerifiedSender: boolean;
-  limitations: string[];
-}
-
-// ============================================================
-// BATCH 2 ADDITIONS — Languages & Aspect Ratios
-// ============================================================
-
-export interface AvailableLanguagesResponse {
-  languages: string[];
-  aspectRatios: Array<{ value: string; label: string }>;
-}
-
-// ============================================================
-// BATCH 3 ADDITIONS — Analytics
-// ============================================================
-
-export interface MovieAnalytics {
-  movieId: string;
-  movieTitle: string;
-  totalOrders: number;
-  verifiedOrders: number;
-  pendingOrders: number;
-  expiredOrders: number;
-  totalRevenue: number;         // Sum of verified order amounts
-  uniqueBuyers: number;         // Unique UTR count for this movie
-}
-
-export interface AnalyticsSummary {
-  totalRevenue: number;
-  totalOrders: number;
-  totalVerifiedOrders: number;
-  totalPendingOrders: number;
-  totalExpiredOrders: number;
-  perMovie: MovieAnalytics[];
-  lastUpdated: string;
-}
-
-// ============================================================
-// BATCH 3 ADDITIONS — Order Recovery
-// ============================================================
-
-export interface UserOrderRecord {
-  orderId: string;
-  movieId: string;
-  movieTitle: string;
-  payableAmount: number;
-  status: 'pending' | 'verified' | 'expired' | 'failed' | 'needs_review';
-  telegramInviteLink?: string;
-  verifiedAt?: string;
-  createdAt: string;
-  savedAt: number; // Client-side timestamp when saved to localStorage
-}
+  async removeMoviePoster(
+    movieId: string
+  ): Promise<{ success: boolean; movie: Movie; message: string }> {
+    const res = await fetchWithAuth(
+      `/api/admin/movies/${encodeURIComponent(movieId)}/poster`,
+      { method: 'DELETE' }
+    );
+    return parseResponse(res, 'Failed to remove poster');
+  },
+};
