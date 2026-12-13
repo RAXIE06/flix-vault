@@ -1,18 +1,16 @@
 /**
- * FlixVault Payment Verification Engine (Phase 3B)
- * Now supports FamApp, FamPay, and Slice Bank senders.
+ * FlixVault Payment Verification Engine (Manual UTR + One-Time Use Enforcement)
+ * Supports FamApp, FamPay, and Slice Bank senders.
  */
 
-import { OrderModel, IOrderDoc } from './models/Order';
+import { OrderModel } from './models/Order';
 import { memoryStore, getDBStatus } from './db';
 import {
   parsePaymentAlert,
   FamPayDiagnosticResult,
-  extractOrderReference,
-  isSenderVerified,
   EmailPayload,
 } from './fampayParser';
-import { getGmailConfig, createImapClient, maskEmail } from './gmail';
+import { getGmailConfig, createImapClient } from './gmail';
 import { simpleParser } from 'mailparser';
 
 export interface VerificationResult {
@@ -32,7 +30,7 @@ export interface VerificationResult {
   isAmbiguous?: boolean;
   isIdempotent?: boolean;
   matchedSender?: string;
-  verificationMethod?: 'utr_match' | 'amount_time_match';
+  verificationMethod?: 'utr_match';
 }
 
 export interface VerificationScanSummary {
@@ -46,30 +44,24 @@ export interface VerificationScanSummary {
   error?: string;
 }
 
-// NEW: Allowed sender domains — add/remove here
 const ALLOWED_SENDER_DOMAINS = ['famapp.in', 'fampay.in', 'slice.bank.in'];
 
-/**
- * NEW: Direct domain check, independent of parser flag
- * This lets Slice emails through even if fampayParser.ts hasn't been updated yet.
- */
 function isAllowedSenderDomain(fromAddress: string): boolean {
   const f = (fromAddress || '').toLowerCase();
   return ALLOWED_SENDER_DOMAINS.some((d) => f.includes(d));
 }
 
-/**
- * NEW: Detect Slice bank sender
- */
-function isSliceSender(fromAddress: string): boolean {
-  return (fromAddress || '').toLowerCase().includes('slice.bank.in');
+export function normalizeUtr(utr?: string | null): string {
+  return String(utr || '').replace(/[^a-zA-Z0-9]/g, '').trim().toUpperCase();
 }
 
-let isVerificationScanRunning = false;
+export function isValidTwelveDigitUtr(utr?: string | null): boolean {
+  return /^\d{12}$/.test(normalizeUtr(utr));
+}
 
 export function maskUtr(utr?: string | null): string {
-  if (!utr) return '—';
-  const clean = utr.trim();
+  const clean = normalizeUtr(utr);
+  if (!clean) return '—';
   if (clean.length <= 4) return clean;
   if (clean.length <= 8) return `${clean.slice(0, 2)}****${clean.slice(-2)}`;
   return `${clean.slice(0, 4)}****${clean.slice(-4)}`;
@@ -85,31 +77,6 @@ export function getOrderExpectedPaise(order: any): number {
   return 0;
 }
 
-export function isWithinPaymentWindow(
-  order: any,
-  paymentDate: Date,
-  graceMinutes: number = 2
-): { valid: boolean; reason?: string } {
-  const graceMs = graceMinutes * 60 * 1000;
-  const createdAtTime = new Date(order.createdAt).getTime() - graceMs;
-  const expiresAtTime = new Date(order.expiresAt).getTime() + graceMs;
-  const paymentTime = paymentDate.getTime();
-
-  if (paymentTime > expiresAtTime) {
-    return {
-      valid: false,
-      reason: `Payment timestamp (${paymentDate.toISOString()}) is outside permitted window. Order expired at ${new Date(order.expiresAt).toISOString()}.`,
-    };
-  }
-  if (paymentTime < createdAtTime) {
-    return {
-      valid: false,
-      reason: `Payment timestamp (${paymentDate.toISOString()}) predates order creation (${new Date(order.createdAt).toISOString()}).`,
-    };
-  }
-  return { valid: true };
-}
-
 export async function findOrderById(orderId: string): Promise<any | null> {
   const dbStatus = getDBStatus();
   if (dbStatus.connected) return await OrderModel.findOne({ orderId }).lean();
@@ -117,15 +84,25 @@ export async function findOrderById(orderId: string): Promise<any | null> {
 }
 
 export async function findOrderByUtr(utr: string, excludeOrderId?: string): Promise<any | null> {
-  if (!utr) return null;
+  const cleanUtr = normalizeUtr(utr);
+  if (!cleanUtr) return null;
   const dbStatus = getDBStatus();
+
   if (dbStatus.connected) {
-    const query: any = { matchedUtr: utr, ...(excludeOrderId ? { orderId: { $ne: excludeOrderId } } : {}) };
+    const query: any = {
+      ...(excludeOrderId ? { orderId: { $ne: excludeOrderId } } : {}),
+      $or: [{ matchedUtr: cleanUtr }, { userUtr: cleanUtr }],
+    };
     return await OrderModel.findOne(query).lean();
   }
-  return memoryStore.orders.find(
-    (o: any) => o.matchedUtr === utr && (!excludeOrderId || o.orderId !== excludeOrderId)
-  ) || null;
+
+  return (
+    memoryStore.orders.find(
+      (o: any) =>
+        (!excludeOrderId || o.orderId !== excludeOrderId) &&
+        (normalizeUtr(o.matchedUtr) === cleanUtr || normalizeUtr(o.userUtr) === cleanUtr)
+    ) || null
+  );
 }
 
 export async function findOrderByFamPayTxnId(fampayTxnId: string, excludeOrderId?: string): Promise<any | null> {
@@ -135,9 +112,11 @@ export async function findOrderByFamPayTxnId(fampayTxnId: string, excludeOrderId
     const query: any = { fampayTxnId, ...(excludeOrderId ? { orderId: { $ne: excludeOrderId } } : {}) };
     return await OrderModel.findOne(query).lean();
   }
-  return memoryStore.orders.find(
-    (o: any) => o.fampayTxnId === fampayTxnId && (!excludeOrderId || o.orderId !== excludeOrderId)
-  ) || null;
+  return (
+    memoryStore.orders.find(
+      (o: any) => o.fampayTxnId === fampayTxnId && (!excludeOrderId || o.orderId !== excludeOrderId)
+    ) || null
+  );
 }
 
 export async function updateOrderVerification(
@@ -153,10 +132,11 @@ export async function updateOrderVerification(
     verifiedAt?: Date;
     verificationReason: string;
     matchedEmailUid?: number;
-    verificationMethod?: 'utr_match' | 'amount_time_match';
+    verificationMethod?: 'utr_match';
   }
 ): Promise<boolean> {
   const dbStatus = getDBStatus();
+  const cleanUtr = updates.matchedUtr ? normalizeUtr(updates.matchedUtr) : undefined;
 
   if (dbStatus.connected) {
     const filter: any = { orderId };
@@ -164,7 +144,7 @@ export async function updateOrderVerification(
       filter.$or = [
         { status: 'pending' },
         { status: 'needs_review' },
-        { matchedUtr: updates.matchedUtr },
+        { matchedUtr: cleanUtr },
       ];
     }
     const res = await OrderModel.updateOne(filter, {
@@ -172,13 +152,13 @@ export async function updateOrderVerification(
         status: updates.status,
         ...(updates.matchedAmountPaise !== undefined ? { matchedAmountPaise: updates.matchedAmountPaise } : {}),
         ...(updates.matchedAmountRupees !== undefined ? { matchedAmountRupees: updates.matchedAmountRupees } : {}),
-        ...(updates.matchedUtr ? { matchedUtr: updates.matchedUtr, userUtr: updates.matchedUtr } : {}),
+        ...(cleanUtr ? { matchedUtr: cleanUtr, userUtr: cleanUtr } : {}),
         ...(updates.maskedUtr ? { maskedUtr: updates.maskedUtr } : {}),
         ...(updates.fampayTxnId ? { fampayTxnId: updates.fampayTxnId } : {}),
         ...(updates.paymentTimestamp ? { paymentTimestamp: updates.paymentTimestamp } : {}),
         ...(updates.verifiedAt ? { verifiedAt: updates.verifiedAt } : {}),
         verificationReason: updates.verificationReason,
-        verificationSource: 'gmail_imap',
+        verificationSource: 'manual_utr_gmail',
         ...(updates.verificationMethod ? { verificationMethod: updates.verificationMethod } : {}),
         ...(updates.matchedEmailUid ? { matchedEmailUid: updates.matchedEmailUid } : {}),
       },
@@ -192,13 +172,13 @@ export async function updateOrderVerification(
       status: updates.status,
       ...(updates.matchedAmountPaise !== undefined ? { matchedAmountPaise: updates.matchedAmountPaise } : {}),
       ...(updates.matchedAmountRupees !== undefined ? { matchedAmountRupees: updates.matchedAmountRupees } : {}),
-      ...(updates.matchedUtr ? { matchedUtr: updates.matchedUtr, userUtr: updates.matchedUtr } : {}),
+      ...(cleanUtr ? { matchedUtr: cleanUtr, userUtr: cleanUtr } : {}),
       ...(updates.maskedUtr ? { maskedUtr: updates.maskedUtr } : {}),
       ...(updates.fampayTxnId ? { fampayTxnId: updates.fampayTxnId } : {}),
       ...(updates.paymentTimestamp ? { paymentTimestamp: updates.paymentTimestamp } : {}),
       ...(updates.verifiedAt ? { verifiedAt: updates.verifiedAt } : {}),
       verificationReason: updates.verificationReason,
-      verificationSource: 'gmail_imap',
+      verificationSource: 'manual_utr_gmail',
       ...(updates.verificationMethod ? { verificationMethod: updates.verificationMethod } : {}),
       ...(updates.matchedEmailUid ? { matchedEmailUid: updates.matchedEmailUid } : {}),
       updatedAt: new Date(),
@@ -214,31 +194,51 @@ export async function verifyOrderWithAlert(
     emailDate?: Date | string;
     emailUid?: number;
     allowDirectIdMatch?: boolean;
-    sliceNoUtrFallback?: boolean;
+    requiredUtr?: string;
   } = {}
 ): Promise<VerificationResult> {
   const orderId = order.orderId;
   const expectedPaise = getOrderExpectedPaise(order);
 
-  // 1. Sender check — bypass parser flag, check domain directly
   const senderAddr = alert.senderAddress || '';
   if (!isAllowedSenderDomain(senderAddr) && !alert.isVerifiedSender) {
-    const reason = `Rejected: Alert sender "${senderAddr || 'unknown'}" is not in the verified sender allowlist.`;
-    return { success: false, orderId, status: 'needs_review', reason };
+    return {
+      success: false,
+      orderId,
+      status: 'needs_review',
+      reason: `Rejected: Alert sender "${senderAddr || 'unknown'}" is not in the verified sender allowlist.`,
+    };
   }
 
-  // 2. Status check
   if (alert.detectedStatus !== 'SUCCESS') {
-    const reason = `Rejected: Alert status is ${alert.detectedStatus}, not a verified successful payment credit.`;
     return {
       success: false,
       orderId,
       status: alert.detectedStatus === 'FAILED' ? 'failed' : 'needs_review',
-      reason,
+      reason: `Rejected: Alert status is ${alert.detectedStatus}, not a verified successful payment credit.`,
     };
   }
 
-  // 3. Amount required
+  const targetUtr = normalizeUtr(options.requiredUtr || alert.detectedUtr);
+  if (!isValidTwelveDigitUtr(targetUtr)) {
+    return {
+      success: false,
+      orderId,
+      status: 'needs_review',
+      reason: 'Rejected: Valid 12-digit UPI UTR is required for verification.',
+    };
+  }
+
+  const alertUtr = normalizeUtr(alert.detectedUtr);
+  if (alertUtr && alertUtr !== targetUtr) {
+    return {
+      success: false,
+      orderId,
+      status: 'needs_review',
+      reason: `UTR mismatch: Email UTR (${maskUtr(alertUtr)}) does not match submitted UTR (${maskUtr(targetUtr)}).`,
+    };
+  }
+
   if (!alert.detectedAmount) {
     return {
       success: false,
@@ -249,23 +249,10 @@ export async function verifyOrderWithAlert(
   }
 
   const actualPaise = alert.detectedAmount.amountInPaise;
-  const detectedUtr = alert.detectedUtr;
-  const maskedUtrStr = detectedUtr ? maskUtr(detectedUtr) : '—';
+  const maskedUtrStr = maskUtr(targetUtr);
   const fampayTxnId = alert.fampayTxnId || undefined;
-  const slice = isSliceSender(senderAddr);
 
-  // 4. UTR check — for Slice, allow fallback if no UTR
-  if (!detectedUtr && !(slice && options.sliceNoUtrFallback)) {
-    return {
-      success: false,
-      orderId,
-      status: 'needs_review',
-      reason: 'Rejected: Missing required 12-digit UPI UTR / transaction reference in email.',
-    };
-  }
-
-  // 5. Idempotency
-  if (order.status === 'verified' && detectedUtr && order.matchedUtr === detectedUtr) {
+  if (order.status === 'verified' && normalizeUtr(order.matchedUtr) === targetUtr) {
     return {
       success: true,
       orderId,
@@ -273,159 +260,60 @@ export async function verifyOrderWithAlert(
       reason: `Order already verified with UTR ${maskedUtrStr} (idempotent).`,
       matchedAmountPaise: actualPaise,
       expectedAmountPaise: expectedPaise,
-      utr: detectedUtr,
+      utr: targetUtr,
       maskedUtr: maskedUtrStr,
       fampayTxnId,
       isIdempotent: true,
     };
   }
 
-  const applyUpdates = async (updates: any) => {
-    Object.assign(order, updates);
-    return await updateOrderVerification(orderId, updates);
-  };
-
-  // 6. Duplicate UTR
-  if (detectedUtr) {
-    const existingWithUtr = await findOrderByUtr(detectedUtr, orderId);
-    if (existingWithUtr) {
-      const reason = `Duplicate UTR: ${maskedUtrStr} was already used to verify order ${existingWithUtr.orderId}.`;
-      await applyUpdates({
-        status: 'needs_review',
-        verificationReason: reason,
-        maskedUtr: maskedUtrStr,
-      });
-      return {
-        success: false,
-        orderId,
-        status: 'needs_review',
-        reason,
-        isDuplicateUtr: true,
-        utr: detectedUtr,
-        maskedUtr: maskedUtrStr,
-      };
-    }
+  const existingWithUtr = await findOrderByUtr(targetUtr, orderId);
+  if (existingWithUtr) {
+    return {
+      success: false,
+      orderId,
+      status: 'needs_review',
+      reason: `Duplicate UTR: ${maskedUtrStr} was already used on order ${existingWithUtr.orderId}.`,
+      isDuplicateUtr: true,
+      utr: targetUtr,
+      maskedUtr: maskedUtrStr,
+    };
   }
 
-  // 7. Duplicate Txn ID
-  if (fampayTxnId) {
-    const existingWithTxn = await findOrderByFamPayTxnId(fampayTxnId, orderId);
-    if (existingWithTxn) {
-      const reason = `Duplicate Txn ID: ${fampayTxnId} already recorded for order ${existingWithTxn.orderId}.`;
-      await applyUpdates({
-        status: 'needs_review',
-        verificationReason: reason,
-        fampayTxnId,
-      });
-      return {
-        success: false,
-        orderId,
-        status: 'needs_review',
-        reason,
-        isDuplicateTxnId: true,
-        fampayTxnId,
-      };
-    }
+  if (actualPaise !== expectedPaise) {
+    return {
+      success: false,
+      orderId,
+      status: 'needs_review',
+      reason: `Amount mismatch: Order requires fixed ₹${(expectedPaise / 100).toFixed(2)}, alert shows ₹${(actualPaise / 100).toFixed(2)}.`,
+      expectedAmountPaise: expectedPaise,
+      matchedAmountPaise: actualPaise,
+      utr: targetUtr,
+      maskedUtr: maskedUtrStr,
+    };
   }
 
-  // 8. Payment window
   const paymentTimestamp = alert.detectedTimestamp
     ? new Date(alert.detectedTimestamp)
     : options.emailDate
-    ? new Date(options.emailDate)
-    : new Date();
+      ? new Date(options.emailDate)
+      : new Date();
 
-  const windowCheck = isWithinPaymentWindow(order, paymentTimestamp);
-  if (!windowCheck.valid) {
-    const reason = windowCheck.reason || 'Payment received outside order permitted window.';
-    await applyUpdates({
-      status: 'expired',
-      verificationReason: reason,
-      maskedUtr: maskedUtrStr,
-      paymentTimestamp,
-    });
-    return {
-      success: false,
-      orderId,
-      status: 'expired',
-      reason,
-      isExpired: true,
-      paymentTimestamp: paymentTimestamp.toISOString(),
-    };
-  }
-
-  // 9. Ambiguity check (order ref)
-  const hasExplicitOrderRef =
-    alert.detectedOrderRef === orderId ||
-    (alert.subject && alert.subject.includes(orderId)) ||
-    (alert.fampayTxnId && alert.fampayTxnId === orderId);
-
-  if (!hasExplicitOrderRef && !options.allowDirectIdMatch) {
-    const reason = `Ambiguous match: Payment alert of ₹${(actualPaise / 100).toFixed(
-      2
-    )} (UTR: ${maskedUtrStr}) lacks unique payment reference (${orderId}). Requires admin review.`;
-    await applyUpdates({
-      status: 'needs_review',
-      verificationReason: reason,
-      maskedUtr: maskedUtrStr,
-      paymentTimestamp,
-    });
-    return {
-      success: false,
-      orderId,
-      status: 'needs_review',
-      reason,
-      isAmbiguous: true,
-      utr: detectedUtr || undefined,
-      maskedUtr: maskedUtrStr,
-    };
-  }
-
-  // 10. Exact paise match
-  if (actualPaise !== expectedPaise) {
-    const reason = `Amount mismatch: Order expected ₹${(expectedPaise / 100).toFixed(
-      2
-    )} (${expectedPaise} paise), received ₹${(actualPaise / 100).toFixed(2)} (${actualPaise} paise).`;
-    await applyUpdates({
-      status: 'needs_review',
-      verificationReason: reason,
-      matchedAmountPaise: actualPaise,
-      matchedAmountRupees: actualPaise / 100,
-      maskedUtr: maskedUtrStr,
-      paymentTimestamp,
-    });
-    return {
-      success: false,
-      orderId,
-      status: 'needs_review',
-      reason,
-      expectedAmountPaise: expectedPaise,
-      matchedAmountPaise: actualPaise,
-      utr: detectedUtr || undefined,
-      maskedUtr: maskedUtrStr,
-    };
-  }
-
-  // 11. SUCCESS
   const verifiedAt = new Date();
-  const method: 'utr_match' | 'amount_time_match' = detectedUtr ? 'utr_match' : 'amount_time_match';
-  const successReason = detectedUtr
-    ? `Payment verified. Exact amount ₹${(actualPaise / 100).toFixed(2)} matched with UTR ${maskedUtrStr}.`
-    : `Payment verified via Slice amount+time match. Amount ₹${(actualPaise / 100).toFixed(
-        2
-      )} matched within order window (no UTR available).`;
+  const successReason = `Payment verified via manual UTR ${maskedUtrStr} for fixed amount ₹${(actualPaise / 100).toFixed(2)}.`;
 
-  const updated = await applyUpdates({
+  const updated = await updateOrderVerification(orderId, {
     status: 'verified',
     matchedAmountPaise: actualPaise,
     matchedAmountRupees: actualPaise / 100,
-    ...(detectedUtr ? { matchedUtr: detectedUtr, maskedUtr: maskedUtrStr } : {}),
+    matchedUtr: targetUtr,
+    maskedUtr: maskedUtrStr,
     fampayTxnId,
     paymentTimestamp,
     verifiedAt,
     verificationReason: successReason,
     matchedEmailUid: options.emailUid,
-    verificationMethod: method,
+    verificationMethod: 'utr_match',
   });
 
   if (!updated) {
@@ -444,143 +332,24 @@ export async function verifyOrderWithAlert(
     reason: successReason,
     matchedAmountPaise: actualPaise,
     expectedAmountPaise: expectedPaise,
-    utr: detectedUtr || undefined,
+    utr: targetUtr,
     maskedUtr: maskedUtrStr,
     fampayTxnId,
     paymentTimestamp: paymentTimestamp.toISOString(),
     matchedSender: senderAddr,
-    verificationMethod: method,
+    verificationMethod: 'utr_match',
   };
 }
 
-export async function matchAlertAgainstPendingOrders(
-  alert: FamPayDiagnosticResult,
-  rawMeta: { emailDate?: Date | string; emailUid?: number } = {}
-): Promise<VerificationResult | null> {
-  const dbStatus = getDBStatus();
-  let pendingOrders: any[] = [];
-
-  if (dbStatus.connected) {
-    pendingOrders = await OrderModel.find({
-      status: { $in: ['pending', 'needs_review'] },
-    }).lean();
-  } else {
-    pendingOrders = memoryStore.orders.filter(
-      (o: any) => o.status === 'pending' || o.status === 'needs_review'
-    );
-  }
-
-  if (pendingOrders.length === 0) return null;
-
-  // Explicit order ref
-  if (alert.detectedOrderRef) {
-    const matchingOrder = pendingOrders.find(
-      (o) => o.orderId.toUpperCase() === alert.detectedOrderRef?.toUpperCase()
-    );
-    if (matchingOrder) {
-      return await verifyOrderWithAlert(matchingOrder, alert, {
-        emailDate: rawMeta.emailDate,
-        emailUid: rawMeta.emailUid,
-        allowDirectIdMatch: true,
-        sliceNoUtrFallback: true,
-      });
-    }
-  }
-
-  // Amount-based matching
-  if (alert.detectedAmount) {
-    const alertPaise = alert.detectedAmount.amountInPaise;
-    const sameAmountOrders = pendingOrders.filter((o) => getOrderExpectedPaise(o) === alertPaise);
-    const slice = isSliceSender(alert.senderAddress || '');
-    const noUtr = !alert.detectedUtr;
-
-    if (sameAmountOrders.length === 1) {
-      const order = sameAmountOrders[0];
-
-      // NEW: Slice fallback — no UTR + exactly 1 pending order + amount match → verify
-      if (slice && noUtr) {
-        return await verifyOrderWithAlert(order, alert, {
-          emailDate: rawMeta.emailDate,
-          emailUid: rawMeta.emailUid,
-          allowDirectIdMatch: true,
-          sliceNoUtrFallback: true,
-        });
-      }
-
-      const masked = maskUtr(alert.detectedUtr);
-      const reason = `Ambiguous match: Payment alert of ₹${(alertPaise / 100).toFixed(
-        2
-      )} (UTR: ${masked}) has no unique order reference. Requires admin review.`;
-      await updateOrderVerification(order.orderId, {
-        status: 'needs_review',
-        verificationReason: reason,
-        maskedUtr: masked,
-        matchedAmountPaise: alertPaise,
-        matchedAmountRupees: alertPaise / 100,
-        paymentTimestamp: alert.detectedTimestamp ? new Date(alert.detectedTimestamp) : undefined,
-      });
-      order.status = 'needs_review';
-      order.verificationReason = reason;
-      return {
-        success: false,
-        orderId: order.orderId,
-        status: 'needs_review',
-        reason,
-        isAmbiguous: true,
-        utr: alert.detectedUtr || undefined,
-        maskedUtr: masked,
-      };
-    } else if (sameAmountOrders.length > 1) {
-      const masked = maskUtr(alert.detectedUtr);
-      const reason = `Ambiguous match: Multiple orders (${sameAmountOrders
-        .map((o) => o.orderId)
-        .join(', ')}) share amount ₹${(alertPaise / 100).toFixed(2)}. Never assigning to multiple orders.`;
-      for (const order of sameAmountOrders) {
-        await updateOrderVerification(order.orderId, {
-          status: 'needs_review',
-          verificationReason: reason,
-          maskedUtr: masked,
-          matchedAmountPaise: alertPaise,
-          matchedAmountRupees: alertPaise / 100,
-        });
-        order.status = 'needs_review';
-        order.verificationReason = reason;
-      }
-      return {
-        success: false,
-        orderId: sameAmountOrders[0].orderId,
-        status: 'needs_review',
-        reason,
-        isAmbiguous: true,
-        utr: alert.detectedUtr || undefined,
-        maskedUtr: masked,
-      };
-    }
-  }
-
-  return null;
-}
-
+/**
+ * Manual-UTR-only scan helper: checks orders that have a submitted `userUtr`
+ * against matching payment emails, without running background auto-verification.
+ */
 export async function runPaymentVerificationScan(limit: number = 20): Promise<VerificationScanSummary> {
-  if (isVerificationScanRunning) {
-    return {
-      success: false,
-      scannedEmailsCount: 0,
-      ordersVerifiedCount: 0,
-      ordersNeedsReviewCount: 0,
-      duplicatesRejectedCount: 0,
-      details: [],
-      durationMs: 0,
-      error: 'Another scan is currently running.',
-    };
-  }
-
   const startTime = Date.now();
-  isVerificationScanRunning = true;
   const config = getGmailConfig();
 
   if (!config.user || !config.appPassword) {
-    isVerificationScanRunning = false;
     return {
       success: false,
       scannedEmailsCount: 0,
@@ -590,6 +359,29 @@ export async function runPaymentVerificationScan(limit: number = 20): Promise<Ve
       details: [],
       durationMs: 0,
       error: 'Gmail IMAP credentials not configured.',
+    };
+  }
+
+  const dbStatus = getDBStatus();
+  const ordersWithUtr = dbStatus.connected
+    ? await OrderModel.find({
+        status: { $in: ['pending', 'needs_review'] },
+        userUtr: { $exists: true, $ne: '' },
+      }).lean()
+    : memoryStore.orders.filter(
+        (o: any) =>
+          ['pending', 'needs_review'].includes(o.status) && isValidTwelveDigitUtr(o.userUtr)
+      );
+
+  if (ordersWithUtr.length === 0) {
+    return {
+      success: true,
+      scannedEmailsCount: 0,
+      ordersVerifiedCount: 0,
+      ordersNeedsReviewCount: 0,
+      duplicatesRejectedCount: 0,
+      details: [],
+      durationMs: Date.now() - startTime,
     };
   }
 
@@ -606,7 +398,7 @@ export async function runPaymentVerificationScan(limit: number = 20): Promise<Ve
 
     try {
       const status = await client.status('INBOX', { messages: true });
-      const total = (status && typeof status === 'object' && status.messages) ? status.messages : 0;
+      const total = status && typeof status === 'object' && status.messages ? status.messages : 0;
 
       if (total > 0) {
         const boundedLimit = Math.max(1, Math.min(limit, 30));
@@ -619,52 +411,45 @@ export async function runPaymentVerificationScan(limit: number = 20): Promise<Ve
           uid: true,
         })) {
           scannedCount++;
-          try {
-            if (!message.source) continue;
+          if (!message.source) continue;
 
-            const parsed: any = await (simpleParser as any)(message.source);
-            const senderText =
-              parsed?.from?.text || message.envelope?.from?.[0]?.address || '';
+          const parsed: any = await (simpleParser as any)(message.source);
+          const senderText = parsed?.from?.text || message.envelope?.from?.[0]?.address || '';
+          const payload: EmailPayload = {
+            from: senderText,
+            subject: parsed?.subject || message.envelope?.subject || '',
+            date: parsed?.date || message.envelope?.date,
+            text: parsed?.text || '',
+            html: typeof parsed?.html === 'string' ? parsed.html : undefined,
+            messageId: parsed?.messageId,
+          };
 
-            // NEW: Direct domain gate — passes FamPay AND Slice
-            if (!isAllowedSenderDomain(senderText)) {
-              continue;
-            }
+          const rawBodyUpper = `${senderText} ${payload.subject} ${payload.text || ''} ${payload.html || ''}`.toUpperCase();
+          const diagResult = parsePaymentAlert(payload, senderText);
 
-            const payload: EmailPayload = {
-              from: senderText,
-              subject: parsed?.subject || message.envelope?.subject || '',
-              date: parsed?.date || message.envelope?.date,
-              text: parsed?.text || '',
-              html: typeof parsed?.html === 'string' ? parsed.html : undefined,
-              messageId: parsed?.messageId,
-            };
+          for (const order of ordersWithUtr) {
+            if (order.status === 'verified') continue;
+            const submittedUtr = normalizeUtr(order.userUtr);
+            if (!isValidTwelveDigitUtr(submittedUtr)) continue;
 
-            const diagResult = parsePaymentAlert(payload, senderText);
-
-            // NEW: pass if parser thinks verified OR domain is allowed
-            if (
-              (diagResult.isVerifiedSender || isAllowedSenderDomain(senderText)) &&
-              diagResult.detectedStatus === 'SUCCESS'
-            ) {
-              const matchResult = await matchAlertAgainstPendingOrders(diagResult, {
+            const parsedUtr = normalizeUtr(diagResult.detectedUtr);
+            if (parsedUtr === submittedUtr || rawBodyUpper.includes(submittedUtr)) {
+              const resItem = await verifyOrderWithAlert(order, diagResult, {
                 emailDate: payload.date,
                 emailUid: message.uid,
+                allowDirectIdMatch: true,
+                requiredUtr: submittedUtr,
               });
-
-              if (matchResult) {
-                results.push(matchResult);
-                if (matchResult.success && matchResult.status === 'verified') {
-                  verifiedCount++;
-                } else if (matchResult.isDuplicateUtr || matchResult.isDuplicateTxnId) {
-                  duplicatesCount++;
-                } else if (matchResult.status === 'needs_review') {
-                  reviewCount++;
-                }
+              results.push(resItem);
+              if (resItem.success && resItem.status === 'verified') {
+                verifiedCount++;
+                order.status = 'verified';
+              } else if (resItem.isDuplicateUtr) {
+                duplicatesCount++;
+              } else if (resItem.status === 'needs_review') {
+                reviewCount++;
               }
             }
-          } catch (err) {
-            console.error('Error processing message:', err);
           }
         }
       }
@@ -698,7 +483,5 @@ export async function runPaymentVerificationScan(limit: number = 20): Promise<Ve
       durationMs: Date.now() - startTime,
       error: typeof err === 'string' ? err : err.message || 'IMAP Scan Failed',
     };
-  } finally {
-    isVerificationScanRunning = false;
   }
 }
