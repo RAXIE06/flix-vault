@@ -12,6 +12,7 @@ import {
   RefreshCw,
   ShieldCheck,
   XCircle,
+  LifeBuoy,
 } from 'lucide-react';
 import { UserOrderRecord } from '../types';
 
@@ -40,6 +41,29 @@ function saveOrdersToStorage(orders: UserOrderRecord[]) {
   }
 }
 
+async function fetchSingleOrderFallback(orderId: string): Promise<UserOrderRecord | null> {
+  try {
+    const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`);
+    if (!res.ok) return null;
+    const found = await res.json();
+    if (!found?.orderId) return null;
+
+    return {
+      orderId: found.orderId,
+      movieId: found.movieId || '',
+      movieTitle: found.movieTitle || 'Movie Order',
+      payableAmount: Number(found.payableAmount || 0),
+      status: found.status || 'pending',
+      telegramInviteLink: found.telegramInviteLink,
+      verifiedAt: found.verifiedAt,
+      createdAt: found.createdAt || new Date().toISOString(),
+      savedAt: Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
   const [orders, setOrders] = useState<UserOrderRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -48,13 +72,11 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
 
-  // Load orders from localStorage and refresh from server
   useEffect(() => {
     const localOrders = loadOrdersFromStorage();
     setOrders(localOrders);
     setLoading(false);
 
-    // Background refresh from server
     if (localOrders.length > 0) {
       refreshFromServer(localOrders);
     }
@@ -71,30 +93,37 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
         body: JSON.stringify({ orderIds }),
       });
 
-      if (!res.ok) return;
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success && Array.isArray(data.orders)) {
+          const updated: UserOrderRecord[] = data.orders.map((o: any) => ({
+            orderId: o.orderId,
+            movieId: o.movieId || '',
+            movieTitle: o.movieTitle || 'Movie Order',
+            payableAmount: Number(o.payableAmount || 0),
+            status: o.status || 'pending',
+            telegramInviteLink: o.telegramInviteLink,
+            verifiedAt: o.verifiedAt,
+            createdAt: o.createdAt || new Date().toISOString(),
+            savedAt: Date.now(),
+          }));
 
-      const data = await res.json();
-      if (data.success && Array.isArray(data.orders)) {
-        const updated: UserOrderRecord[] = data.orders.map((o: any) => ({
-          orderId: o.orderId,
-          movieId: o.movieId,
-          movieTitle: o.movieTitle,
-          payableAmount: o.payableAmount,
-          status: o.status,
-          telegramInviteLink: o.telegramInviteLink,
-          verifiedAt: o.verifiedAt,
-          createdAt: o.createdAt,
-          savedAt: Date.now(),
-        }));
+          const serverIds = new Set(updated.map((o) => o.orderId));
+          const stillLocal = localOrders.filter((o) => !serverIds.has(o.orderId));
+          const merged = [...updated, ...stillLocal];
 
-        // Merge: keep any local orders not returned by server
-        const serverIds = new Set(updated.map((o) => o.orderId));
-        const stillLocal = localOrders.filter((o) => !serverIds.has(o.orderId));
-        const merged = [...updated, ...stillLocal];
-
-        setOrders(merged);
-        saveOrdersToStorage(merged);
+          setOrders(merged);
+          saveOrdersToStorage(merged);
+          return;
+        }
       }
+
+      // Fallback to single order status check if /api/orders/recover isn't present
+      const checked = await Promise.all(
+        localOrders.map(async (item) => (await fetchSingleOrderFallback(item.orderId)) || item)
+      );
+      setOrders(checked);
+      saveOrdersToStorage(checked);
     } catch (err) {
       console.warn('Server refresh failed:', err);
     } finally {
@@ -124,33 +153,39 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
 
     setSearchLoading(true);
     try {
+      let record: UserOrderRecord | null = null;
+
       const res = await fetch('/api/orders/recover', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ orderIds: [cleanId] }),
       });
 
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Could not find order');
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success && Array.isArray(data.orders) && data.orders.length > 0) {
+          const found = data.orders[0];
+          record = {
+            orderId: found.orderId,
+            movieId: found.movieId || '',
+            movieTitle: found.movieTitle || 'Movie Order',
+            payableAmount: Number(found.payableAmount || 0),
+            status: found.status || 'pending',
+            telegramInviteLink: found.telegramInviteLink,
+            verifiedAt: found.verifiedAt,
+            createdAt: found.createdAt || new Date().toISOString(),
+            savedAt: Date.now(),
+          };
+        }
       }
 
-      if (!data.orders || data.orders.length === 0) {
+      if (!record) {
+        record = await fetchSingleOrderFallback(cleanId);
+      }
+
+      if (!record) {
         throw new Error('No order found with this ID');
       }
-
-      const found = data.orders[0];
-      const record: UserOrderRecord = {
-        orderId: found.orderId,
-        movieId: found.movieId,
-        movieTitle: found.movieTitle,
-        payableAmount: found.payableAmount,
-        status: found.status,
-        telegramInviteLink: found.telegramInviteLink,
-        verifiedAt: found.verifiedAt,
-        createdAt: found.createdAt,
-        savedAt: Date.now(),
-      };
 
       const updated = [record, ...orders];
       setOrders(updated);
@@ -213,8 +248,8 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
 
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 space-y-6 text-left">
-      {/* Back button + Title */}
-      <div className="flex items-center justify-between gap-3">
+      {/* Top Bar */}
+      <div className="flex items-center justify-between gap-2 flex-wrap">
         <button
           onClick={onBack}
           className="flex items-center gap-1.5 text-xs font-semibold text-zinc-400 hover:text-white transition-colors cursor-pointer px-3 py-2 rounded-lg hover:bg-purple-950/40"
@@ -223,15 +258,27 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
           <span>Back to Home</span>
         </button>
 
-        <button
-          onClick={handleManualRefresh}
-          disabled={refreshing || orders.length === 0}
-          className="flex items-center gap-1.5 text-xs font-semibold text-zinc-400 hover:text-white transition-colors cursor-pointer px-3 py-2 rounded-lg hover:bg-purple-950/40 disabled:opacity-40"
-          title="Refresh order status"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-purple-400' : ''}`} />
-          <span>{refreshing ? 'Refreshing...' : 'Refresh'}</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <a
+            href="https://t.me/Owner_helpbot"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300 hover:text-emerald-200 transition-colors px-3 py-2 rounded-lg bg-emerald-950/40 border border-emerald-700/50"
+          >
+            <LifeBuoy className="w-3.5 h-3.5" />
+            <span>Support Team</span>
+          </a>
+
+          <button
+            onClick={handleManualRefresh}
+            disabled={refreshing || orders.length === 0}
+            className="flex items-center gap-1.5 text-xs font-semibold text-zinc-400 hover:text-white transition-colors cursor-pointer px-3 py-2 rounded-lg hover:bg-purple-950/40 disabled:opacity-40"
+            title="Refresh order status"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-purple-400' : ''}`} />
+            <span>{refreshing ? 'Refreshing...' : 'Refresh'}</span>
+          </button>
+        </div>
       </div>
 
       {/* Header */}
@@ -342,7 +389,7 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
                       </span>
                       <span>·</span>
                       <span className="text-white font-bold">
-                        ₹{order.payableAmount.toFixed(2)}
+                        ₹{Number(order.payableAmount || 0).toFixed(2)}
                       </span>
                       {order.verifiedAt && (
                         <>
@@ -392,7 +439,6 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
         </div>
       )}
 
-      {/* Footer hint */}
       {orders.length > 0 && (
         <div className="p-3.5 rounded-xl bg-purple-950/20 border border-purple-900/40 text-[11px] text-zinc-400 leading-relaxed text-center">
           💾 Ye orders tumhare browser mein save rehte hain. Same browser se wapas aaoge toh list yahin milegi.
