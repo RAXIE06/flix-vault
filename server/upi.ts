@@ -86,47 +86,32 @@ export function validateUpiVpa(vpa: unknown): UpiVpaValidationResult {
 /**
  * Builds a standards-compliant UPI payment intent URI according to NPCI specifications:
  * upi://pay?pa=...&pn=...&am=...&cu=INR&tn=...&tr=...
- *
- * Critical fixes:
- * 1. Payee VPA ('pa') MUST retain literal '@' (not encoded as '%40'). Many UPI scanners
- *    regex-match '^upi:\/\/pay\?.*pa=[^@]+@[^&]+' and fail with "Invalid QR Code" if '%40' is used.
- * 2. 'am' MUST be a clean decimal INR amount (e.g. '149.25') with no currency symbols or thousands separators.
- * 3. 'cu' MUST be 'INR'.
- * 4. 'pn' MUST be properly encoded.
- * 5. 'tr' MUST be included for dynamic payment references (order ID).
- * 6. 'tn' MUST be cleanly encoded, avoiding forbidden punctuation.
  */
 export function buildUpiPaymentUri(params: UpiUriParams): string {
-  // 1. Validate VPA
   const vpaResult = validateUpiVpa(params.pa);
   if (!vpaResult.isValid || !vpaResult.vpa) {
     throw new Error(vpaResult.error || 'Invalid UPI VPA');
   }
   const cleanVpa = vpaResult.vpa;
 
-  // 2. Format and validate Amount (exact decimal, positive)
   if (typeof params.am !== 'number' || isNaN(params.am) || params.am <= 0) {
     throw new Error(`Invalid payable amount: ${params.am}. Amount must be a positive number.`);
   }
   const formattedAmount = params.am.toFixed(2);
 
-  // 3. Payee Name (max 50 chars, trimmed)
   const cleanPayeeName = (params.pn || 'FlixVault Cinema').trim().slice(0, 50);
 
-  // 4. Currency: strictly INR
   const currency = (params.cu || 'INR').trim().toUpperCase();
   if (currency !== 'INR') {
     throw new Error(`Invalid currency "${currency}". UPI only supports INR.`);
   }
 
-  // 5. Transaction Reference ID (Order ID): max 35 chars, alphanumeric with - and _
   const rawTr = (params.tr || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 35);
+  const rawTn = (params.tn || `FlixVault Order ${rawTr}`)
+    .trim()
+    .replace(/[^a-zA-Z0-9\s_-]/g, '')
+    .slice(0, 80);
 
-  // 6. Transaction Note: max 80 chars, clean characters
-  const rawTn = (params.tn || `FlixVault Order ${rawTr}`).trim().replace(/[^a-zA-Z0-9\s_-]/g, '').slice(0, 80);
-
-  // Construct URI query components
-  // Note: Literal '@' is kept in 'pa' per NPCI UPI standard specifications
   const queryParts: string[] = [
     `pa=${cleanVpa}`,
     `pn=${encodeURIComponent(cleanPayeeName)}`,
@@ -174,9 +159,6 @@ export function maskUpiUri(uri: string): string {
 
 /**
  * Resolves UPI configuration with intelligent validation.
- * If UPI_VPA and UPI_PAYEE_NAME were accidentally swapped in environment or admin input
- * (e.g. payee name has no '@', but UPI ID was typed in the payee name field),
- * this detects and safely corrects the mapping while logging a diagnostic warning.
  */
 export function resolveUpiConfig(
   rawVpa?: string,
@@ -204,4 +186,3 @@ export function resolveUpiConfig(
 
   return { upiVpa, payeeName, swappedDetected: false };
 }
-
