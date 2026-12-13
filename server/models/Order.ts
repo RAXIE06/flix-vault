@@ -5,15 +5,18 @@ export interface IOrderDoc extends Document {
   movieId: string;
   movieTitle: string;
   originalPrice: number;
-  payableAmount: number; // Includes unique paise adjustment
-  expectedAmountPaise?: number; // Integer paise e.g. 14938
+  payableAmount: number; // Fixed amount in INR
+  expectedAmountPaise?: number; // Integer paise e.g. 14900
   currency: string;
   status: 'pending' | 'verified' | 'expired' | 'failed' | 'needs_review';
+  selectedQrId?: string;
   telegramChannelId?: string;
+  telegramInviteLink?: string;
   upiVpa: string;
   upiPayeeName: string;
   upiPaymentUri: string;
   userUtr?: string;
+  utrSubmittedAt?: Date;
   matchedUtr?: string;
   maskedUtr?: string;
   fampayTxnId?: string;
@@ -44,11 +47,14 @@ const OrderSchema = new Schema<IOrderDoc>(
       default: 'pending',
       index: true,
     },
+    selectedQrId: { type: String, default: 'slice' },
     telegramChannelId: { type: String, default: '' },
+    telegramInviteLink: { type: String, default: '' },
     upiVpa: { type: String, required: true },
     upiPayeeName: { type: String, required: true },
     upiPaymentUri: { type: String, required: true },
-    userUtr: { type: String },
+    userUtr: { type: String, index: true },
+    utrSubmittedAt: { type: Date },
     matchedUtr: { type: String, sparse: true, index: { unique: true, sparse: true } },
     maskedUtr: { type: String },
     fampayTxnId: { type: String, sparse: true, index: { unique: true, sparse: true } },
