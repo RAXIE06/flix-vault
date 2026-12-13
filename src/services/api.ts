@@ -3,6 +3,7 @@ import {
   TelegramConfig,
   UpiPaymentOrder,
   UpiConfig,
+  UtrVerificationResponse,
   GmailConfigStatus,
   GmailConnectionTestResult,
   FamPayDiagnosticResult,
@@ -61,7 +62,10 @@ async function parseResponse<T = any>(res: Response, defaultError: string): Prom
   if (isJson) {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data.error || data.message || `${defaultError} (HTTP ${res.status})`);
+      const err: any = new Error(data.error || data.message || `${defaultError} (HTTP ${res.status})`);
+      if (data.code) err.code = data.code;
+      if (data.order) err.order = data.order;
+      throw err;
     }
     return data;
   }
@@ -85,7 +89,7 @@ export const api = {
     return parseResponse(res, 'Failed to load movies');
   },
 
-  async getPublicSettings(): Promise<{ featuredMovieId: string; storefrontMaxTitles: number; upiConfig?: any }> {
+  async getPublicSettings(): Promise<{ featuredMovieId: string; storefrontMaxTitles: number; upiConfig?: UpiConfig }> {
     const res = await fetch('/api/settings', { credentials: 'include' });
     return parseResponse(res, 'Failed to load storefront settings');
   },
@@ -95,15 +99,25 @@ export const api = {
     return parseResponse(res, 'Health check failed');
   },
 
-  // ========== UPI ORDERS ==========
-  async createUpiOrder(movieId: string): Promise<{ success: boolean; order: UpiPaymentOrder }> {
+  // ========== UPI ORDERS & MANUAL UTR VERIFICATION ==========
+  async createUpiOrder(movieId: string, qrId?: string): Promise<{ success: boolean; order: UpiPaymentOrder }> {
     const res = await fetch('/api/orders/create', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
-      body: JSON.stringify({ movieId }),
+      body: JSON.stringify({ movieId, ...(qrId ? { qrId } : {}) }),
     });
     return parseResponse(res, 'Failed to generate UPI payment order');
+  },
+
+  async verifyOrderUtr(orderId: string, utr: string): Promise<UtrVerificationResponse> {
+    const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/verify-utr`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ utr }),
+    });
+    return parseResponse<UtrVerificationResponse>(res, 'Failed to verify UTR');
   },
 
   async getOrderStatus(orderId: string): Promise<UpiPaymentOrder> {
@@ -344,7 +358,6 @@ export const api = {
     posterUrl: string;
     message: string;
   }> {
-    // Convert file to base64 data URL
     const imageBase64 = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result));
