@@ -93,10 +93,24 @@ export default function App() {
   const loadAnnouncement = useCallback(async () => {
     try {
       const res = await fetch('/api/settings/announcement');
-      if (!res.ok) return;
-      const data = await res.json();
-      if (data.text) setAnnouncement(data.text);
-      setAnnouncementEnabled(data.enabled !== false);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.text) setAnnouncement(data.text);
+        if (typeof data.enabled === 'boolean') setAnnouncementEnabled(data.enabled);
+        return;
+      }
+    } catch {
+      // Fallback below
+    }
+
+    try {
+      const settingsRes: any = await api.getPublicSettings();
+      if (settingsRes?.announcementText) {
+        setAnnouncement(settingsRes.announcementText);
+      }
+      if (typeof settingsRes?.announcementEnabled === 'boolean') {
+        setAnnouncementEnabled(settingsRes.announcementEnabled);
+      }
     } catch {
       // Ignore
     }
@@ -321,9 +335,8 @@ export default function App() {
 
         {/* PREMIUM RELEASES — Landscape Grid */}
         {secondaryMovies.length > 0 && (
-          <div className="w-full py-8 sm:py-12 bg-[#08070d]">
+          <div id="secondary-collection" className="w-full py-8 sm:py-12 bg-[#08070d]">
             <div className="max-w-6xl mx-auto px-3 sm:px-6">
-              
               {/* Heading */}
               <div className="mb-5 sm:mb-6 px-1">
                 <h2 className="text-xl sm:text-2xl font-bold text-white font-['Outfit']">
