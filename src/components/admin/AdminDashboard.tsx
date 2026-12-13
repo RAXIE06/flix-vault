@@ -18,19 +18,19 @@ import {
   Mail,
   Zap,
   AlertTriangle,
-  XCircle,
-  HelpCircle,
-  ShieldCheck,
   LogOut,
   BarChart3,
   Megaphone,
   Save,
+  Upload,
 } from 'lucide-react';
 import {
   Movie,
   TelegramConfig,
   UpiPaymentOrder,
   UpiConfig,
+  UpiQrOption,
+  UpiQrProvider,
   PaymentVerificationScanResponse,
 } from '../../types';
 import { MoviePosterArt } from '../MoviePosterArt';
@@ -56,6 +56,12 @@ interface AdminDashboardProps {
   onExit: () => void;
   onLogout?: () => void;
 }
+
+const QR_PRESETS: Array<{ provider: UpiQrProvider; label: string; priority: number }> = [
+  { provider: 'slice', label: 'Slice QR', priority: 1 },
+  { provider: 'fampay', label: 'FamPay QR', priority: 2 },
+  { provider: 'bhim', label: 'BHIM QR', priority: 3 },
+];
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   movies,
@@ -89,14 +95,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     payeeName: 'FlixVault Cinema',
     paiseMinRange: 1,
     paiseMaxRange: 99,
+    qrOptions: [],
+    supportUrl: 'https://t.me/Owner_helpbot',
   });
   const [upiVpaDraft, setUpiVpaDraft] = useState('');
   const [upiPayeeDraft, setUpiPayeeDraft] = useState('');
+  const [supportUrlDraft, setSupportUrlDraft] = useState('https://t.me/Owner_helpbot');
+  const [qrOptionsDraft, setQrOptionsDraft] = useState<UpiQrOption[]>([]);
   const [loadingOrders, setLoadingOrders] = useState(false);
 
-  // ============================================================
-  // ANNOUNCEMENT STATE (NEW)
-  // ============================================================
+  // ANNOUNCEMENT STATE
   const [announcementDraft, setAnnouncementDraft] = useState(currentAnnouncement || '');
   const [announcementEnabledDraft, setAnnouncementEnabledDraft] = useState(true);
   const [announcementSaving, setAnnouncementSaving] = useState(false);
@@ -113,7 +121,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     loadDbStatus();
   }, []);
 
-  // Load announcement from server (fresh)
   useEffect(() => {
     (async () => {
       try {
@@ -193,10 +200,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         api.getAdminOrders(),
         api.getUpiConfig(),
       ]);
+      const cfg = configRes.upiConfig;
       setUpiOrders(ordersRes.orders || []);
-      setUpiConfig(configRes.upiConfig);
-      setUpiVpaDraft(configRes.upiConfig.upiVpa);
-      setUpiPayeeDraft(configRes.upiConfig.payeeName);
+      setUpiConfig(cfg);
+      setUpiVpaDraft(cfg.upiVpa || '');
+      setUpiPayeeDraft(cfg.payeeName || 'FlixVault Cinema');
+      setSupportUrlDraft(cfg.supportUrl || 'https://t.me/Owner_helpbot');
+
+      if (Array.isArray(cfg.qrOptions) && cfg.qrOptions.length > 0) {
+        setQrOptionsDraft(cfg.qrOptions);
+      } else {
+        setQrOptionsDraft([
+          {
+            id: 'qr-slice-1',
+            provider: 'slice',
+            label: 'Slice QR',
+            upiVpa: cfg.upiVpa || '',
+            payeeName: cfg.payeeName || 'FlixVault Cinema',
+            qrImageUrl: '',
+            isActive: true,
+            limitReached: false,
+            priority: 1,
+          },
+        ]);
+      }
     } catch (err) {
       console.error('Failed to load UPI orders/config:', err);
     } finally {
@@ -204,15 +231,57 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const handleAddQrSlot = (preset: { provider: UpiQrProvider; label: string; priority: number }) => {
+    const newSlot: UpiQrOption = {
+      id: `qr-${preset.provider}-${Date.now().toString().slice(-4)}`,
+      provider: preset.provider,
+      label: preset.label,
+      upiVpa: upiVpaDraft.trim() || '',
+      payeeName: upiPayeeDraft.trim() || 'FlixVault Cinema',
+      qrImageUrl: '',
+      isActive: true,
+      limitReached: false,
+      priority: qrOptionsDraft.length + 1,
+    };
+    setQrOptionsDraft((prev) => [...prev, newSlot]);
+  };
+
+  const handleUpdateQrSlot = (id: string, patch: Partial<UpiQrOption>) => {
+    setQrOptionsDraft((prev) =>
+      prev.map((slot) => (slot.id === id ? { ...slot, ...patch } : slot))
+    );
+  };
+
+  const handleRemoveQrSlot = (id: string) => {
+    setQrOptionsDraft((prev) => prev.filter((slot) => slot.id !== id));
+  };
+
+  const handleQrImageUpload = (id: string, file?: File) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      handleUpdateQrSlot(id, { qrImageUrl: String(reader.result || '') });
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleSaveUpiConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const primaryVpa =
+        upiVpaDraft.trim() ||
+        qrOptionsDraft.find((q) => q.upiVpa && q.upiVpa.trim())?.upiVpa.trim() ||
+        '';
+
       const res = await api.updateUpiConfig({
-        upiVpa: upiVpaDraft.trim(),
-        payeeName: upiPayeeDraft.trim(),
+        upiVpa: primaryVpa,
+        payeeName: upiPayeeDraft.trim() || 'FlixVault Cinema',
+        supportUrl: supportUrlDraft.trim() || 'https://t.me/Owner_helpbot',
+        qrOptions: qrOptionsDraft,
       });
+
       setUpiConfig(res.upiConfig);
-      setNotification('UPI Payee configuration updated successfully on server.');
+      setNotification('✅ UPI Payee, Multiple QRs (Slice/FamPay/BHIM) & Support link save ho gaye!');
     } catch (err: any) {
       setNotification(`Failed to update UPI settings: ${err.message}`);
     }
@@ -235,7 +304,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       } else if (res.duplicatesRejectedCount > 0) {
         setNotification(`⚠️ Rejected ${res.duplicatesRejectedCount} duplicate transaction(s).`);
       } else {
-        setNotification(`Payment scan complete: ${res.scannedEmailsCount} email(s) inspected, no new matches.`);
+        setNotification(
+          `Payment scan complete: ${res.scannedEmailsCount} email(s) inspected, no new matches.`
+        );
       }
     } catch (err: any) {
       setNotification(`Verification error: ${err.message || 'Failed to verify payments'}`);
@@ -285,7 +356,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   return (
     <div className="min-h-screen bg-[#07060b] text-zinc-100 flex flex-col font-['Plus_Jakarta_Sans']">
-      
       {/* Admin Top Navigation Bar */}
       <header className="sticky top-0 z-30 bg-[#0d0917]/95 backdrop-blur-md border-b border-purple-950/60 px-4 sm:px-6 lg:px-8 py-3 flex items-center justify-between">
         <div className="flex items-center gap-3">
@@ -296,9 +366,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <ArrowLeft className="w-4 h-4" />
             <span>Storefront</span>
           </button>
-          
+
           <div className="h-4 w-px bg-purple-950" />
-          
+
           <div className="flex items-center gap-2">
             <span className="text-lg font-bold text-white font-['Outfit']">
               Flix<span className="text-purple-400">Vault</span>
@@ -346,13 +416,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
         <div className="flex-1">
           <strong className="font-semibold text-amber-300">UPI Pay-Per-Movie Architecture: </strong>
-          <span>Unique payable amount per order. Subscriptions removed.</span>
+          <span>Multi-QR fallback + 12-digit UTR instant unlock + My Orders recovery active.</span>
         </div>
       </div>
 
       {/* Main Workspace */}
       <main className="flex-1 max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-6 w-full text-left space-y-6">
-        
         {notification && (
           <div className="p-3.5 rounded-xl bg-purple-950/50 border border-purple-700/60 text-xs text-purple-200 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
@@ -574,11 +643,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         )}
 
-        {/* SECTION 2: STOREFRONT SETTINGS (with Announcement Editor) */}
+        {/* SECTION 2: STOREFRONT SETTINGS */}
         {activeTab === 'storefront' && (
           <div className="space-y-6">
-            
-            {/* ANNOUNCEMENT EDITOR — NEW */}
             <div className="p-5 sm:p-6 rounded-2xl bg-[#0e0a19] border border-purple-950/60 shadow-lg space-y-4">
               <div className="flex items-center gap-2 border-b border-purple-950/50 pb-3">
                 <Megaphone className="w-4 h-4 text-purple-400" />
@@ -642,10 +709,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </div>
 
-            {/* Storefront Overview */}
             <div className="p-5 sm:p-6 rounded-2xl bg-[#0e0a19] border border-purple-950/60 shadow-lg space-y-4">
               <h3 className="font-bold text-white text-base font-['Outfit']">Storefront Overview</h3>
-              
+
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div className="p-4 rounded-xl bg-[#140f24] border border-purple-950/50">
                   <span className="text-zinc-500 text-xs uppercase font-mono block">Published Titles</span>
@@ -675,7 +741,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </div>
 
-            {/* Choose Hero */}
             <div className="p-5 sm:p-6 rounded-2xl bg-[#0e0a19] border border-purple-950/60 shadow-lg space-y-4">
               <div>
                 <h3 className="font-bold text-white text-base font-['Outfit']">Choose Primary Hero Movie</h3>
@@ -723,28 +788,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         )}
 
-        {/* SECTION 3: UPI CONFIGURATION & ORDERS */}
+        {/* SECTION 3: UPI CONFIGURATION, MULTI-QR & ORDERS */}
         {activeTab === 'upi' && (
           <div className="space-y-6">
-            
             <div className="p-5 sm:p-6 rounded-2xl bg-[#0e0a19] border border-purple-950/60 shadow-lg space-y-5">
               <div className="flex items-center justify-between border-b border-purple-950/50 pb-3">
                 <div className="flex items-center gap-2">
                   <QrCode className="w-4 h-4 text-purple-400" />
                   <h3 className="font-bold text-white text-base font-['Outfit']">
-                    UPI Payment Gateway Configuration
+                    UPI Payment Gateway &amp; Multiple QRs
                   </h3>
                 </div>
                 <span className="px-2.5 py-0.5 rounded text-[10px] font-mono uppercase bg-emerald-950/80 border border-emerald-800/40 text-emerald-300 font-semibold">
-                  UPI ONLY
+                  SLICE · FAMPAY · BHIM
                 </span>
               </div>
 
               <form onSubmit={handleSaveUpiConfig} className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div>
                     <label className="block text-xs font-semibold text-zinc-300 mb-1">
-                      UPI ID / VPA (Payee Address) *
+                      Primary UPI ID / VPA *
                     </label>
                     <input
                       type="text"
@@ -753,9 +817,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       placeholder="e.g. business@okhdfcbank"
                       className="w-full px-3.5 py-2.5 bg-[#140f24] border border-purple-950/70 focus:border-purple-500 rounded-xl text-xs sm:text-sm text-white font-mono placeholder-zinc-500 focus:outline-none"
                     />
-                    <span className="text-[10px] text-amber-400 mt-1 block">
-                      ⚠️ Bank UPI recommended (@okhdfcbank, @ybl, @paytm) — avoid @fam
-                    </span>
                   </div>
 
                   <div>
@@ -770,6 +831,133 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       className="w-full px-3.5 py-2.5 bg-[#140f24] border border-purple-950/70 focus:border-purple-500 rounded-xl text-xs sm:text-sm text-white placeholder-zinc-500 focus:outline-none"
                     />
                   </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-zinc-300 mb-1">
+                      Support Link (Telegram)
+                    </label>
+                    <input
+                      type="text"
+                      value={supportUrlDraft}
+                      onChange={(e) => setSupportUrlDraft(e.target.value)}
+                      placeholder="https://t.me/Owner_helpbot"
+                      className="w-full px-3.5 py-2.5 bg-[#140f24] border border-purple-950/70 focus:border-purple-500 rounded-xl text-xs sm:text-sm text-white font-mono placeholder-zinc-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* MULTIPLE QR SLOTS (Slice / FamPay / BHIM) */}
+                <div className="p-4 rounded-xl bg-[#120c21] border border-purple-900/50 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs sm:text-sm font-bold text-white">
+                        Multiple QR Slots (Slice / FamPay / BHIM)
+                      </h4>
+                      <p className="text-[11px] text-zinc-400">
+                        Kisi QR par limit aaye to &ldquo;Limit Reached&rdquo; tick karein — user ko agla QR automatically dikhega.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {QR_PRESETS.map((preset) => (
+                        <button
+                          key={preset.provider}
+                          type="button"
+                          onClick={() => handleAddQrSlot(preset)}
+                          className="px-2.5 py-1 rounded-lg bg-purple-950/80 hover:bg-purple-800/80 border border-purple-700/50 text-[11px] text-purple-200 font-semibold flex items-center gap-1 cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                          <span>{preset.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {qrOptionsDraft.map((slot, index) => (
+                      <div
+                        key={slot.id}
+                        className="p-3 rounded-xl bg-[#0b0714] border border-purple-950/70 space-y-2 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-purple-300">
+                            #{index + 1} · {slot.label || slot.provider.toUpperCase()}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveQrSlot(slot.id)}
+                            className="p-1 text-zinc-400 hover:text-rose-400 rounded cursor-pointer"
+                            title="Remove QR slot"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <input
+                            type="text"
+                            value={slot.label}
+                            onChange={(e) => handleUpdateQrSlot(slot.id, { label: e.target.value })}
+                            placeholder="Label (e.g. Slice QR)"
+                            className="px-3 py-2 rounded-lg bg-[#140e24] border border-purple-900/50 text-white"
+                          />
+                          <input
+                            type="text"
+                            value={slot.upiVpa}
+                            onChange={(e) => handleUpdateQrSlot(slot.id, { upiVpa: e.target.value })}
+                            placeholder="UPI ID (e.g. slice@upi)"
+                            className="px-3 py-2 rounded-lg bg-[#140e24] border border-purple-900/50 text-white font-mono"
+                          />
+                          <input
+                            type="number"
+                            value={slot.priority ?? index + 1}
+                            onChange={(e) =>
+                              handleUpdateQrSlot(slot.id, {
+                                priority: Number(e.target.value) || index + 1,
+                              })
+                            }
+                            placeholder="Priority (1 = first)"
+                            className="px-3 py-2 rounded-lg bg-[#140e24] border border-purple-900/50 text-white font-mono"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                          <label className="inline-flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={slot.isActive}
+                              onChange={(e) =>
+                                handleUpdateQrSlot(slot.id, { isActive: e.target.checked })
+                              }
+                            />
+                            <span>Active</span>
+                          </label>
+
+                          <label className="inline-flex items-center gap-2 text-[11px] text-amber-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={!!slot.limitReached}
+                              onChange={(e) =>
+                                handleUpdateQrSlot(slot.id, { limitReached: e.target.checked })
+                              }
+                            />
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                            <span>Limit Reached (Auto-skip)</span>
+                          </label>
+
+                          <label className="inline-flex items-center gap-1.5 text-[11px] text-purple-300 cursor-pointer">
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>{slot.qrImageUrl ? 'QR Image Set ✓' : 'Upload QR Image'}</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              onChange={(e) => handleQrImageUpload(slot.id, e.target.files?.[0])}
+                              className="hidden"
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
 
                 <div className="flex justify-end pt-2">
@@ -777,7 +965,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     type="submit"
                     className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold cursor-pointer"
                   >
-                    Save UPI Settings
+                    Save UPI &amp; QR Settings
                   </button>
                 </div>
               </form>
@@ -790,7 +978,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     Pay-Per-Movie UPI Orders ({upiOrders.length})
                   </h3>
                   <p className="text-xs text-zinc-400 mt-0.5">
-                    Auto-matched via Gmail IMAP.
+                    Manual UTR verification &amp; IMAP scan orders.
                   </p>
                 </div>
 
@@ -842,7 +1030,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     const isPending = order.status === 'pending';
 
                     return (
-                      <div key={order.orderId} className="p-3.5 sm:p-4 flex flex-col gap-2.5 text-xs hover:bg-purple-950/10">
+                      <div
+                        key={order.orderId}
+                        className="p-3.5 sm:p-4 flex flex-col gap-2.5 text-xs hover:bg-purple-950/10"
+                      >
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                           <div className="space-y-0.5">
                             <div className="font-semibold text-white flex items-center gap-2">
@@ -852,7 +1043,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               </span>
                             </div>
                             <div className="text-[11px] text-zinc-400 font-mono">
-                              Order: <strong className="text-zinc-200">{order.orderId}</strong> · {new Date(order.createdAt).toLocaleTimeString()}
+                              Order: <strong className="text-zinc-200">{order.orderId}</strong> ·{' '}
+                              {new Date(order.createdAt).toLocaleTimeString()}
                             </div>
                           </div>
                           <div className="flex items-center gap-2 self-start sm:self-auto">
@@ -880,8 +1072,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </div>
                         {isVerified && (
                           <div className="p-2.5 rounded-lg bg-emerald-950/20 border border-emerald-900/30 flex flex-wrap items-center gap-x-4 text-[11px] text-emerald-300/90 font-mono">
-                            <span>UTR: <strong>{order.maskedUtr || '—'}</strong></span>
-                            {order.fampayTxnId && <span>Txn: <strong>{order.fampayTxnId}</strong></span>}
+                            <span>
+                              UTR: <strong>{order.maskedUtr || '—'}</strong>
+                            </span>
+                            {order.fampayTxnId && (
+                              <span>
+                                Txn: <strong>{order.fampayTxnId}</strong>
+                              </span>
+                            )}
                           </div>
                         )}
                       </div>
