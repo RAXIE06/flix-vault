@@ -10,11 +10,6 @@ export interface IOrderDoc extends Document {
   currency: string;
   status: 'pending' | 'verified' | 'expired' | 'failed' | 'needs_review';
   telegramChannelId?: string;
-  telegramInviteLink?: string;
-  payerEmail?: string;
-  selectedQrProvider?: string;
-  selectedQrLabel?: string;
-  selectedQrImageUrl?: string;
   upiVpa: string;
   upiPayeeName: string;
   upiPaymentUri: string;
@@ -50,11 +45,6 @@ const OrderSchema = new Schema<IOrderDoc>(
       index: true,
     },
     telegramChannelId: { type: String, default: '' },
-    telegramInviteLink: { type: String, default: '' },
-    payerEmail: { type: String, default: '', index: true },
-    selectedQrProvider: { type: String, default: 'slice' },
-    selectedQrLabel: { type: String, default: '' },
-    selectedQrImageUrl: { type: String, default: '' },
     upiVpa: { type: String, required: true },
     upiPayeeName: { type: String, required: true },
     upiPaymentUri: { type: String, required: true },
