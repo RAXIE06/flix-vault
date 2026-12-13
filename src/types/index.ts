@@ -53,6 +53,15 @@ export interface UpiOrderDiagnostics {
   uriSample: string;
 }
 
+export interface UpiQrOption {
+  id: string; // e.g. "slice", "fampay", "bhim"
+  label: string; // e.g. "Slice QR", "FamPay QR", "BHIM QR"
+  upiVpa: string;
+  payeeName?: string;
+  qrImageUrl?: string; // Optional custom static/dynamic QR image URL
+  enabled?: boolean;
+}
+
 export interface UpiPaymentOrder {
   orderId: string;
   movieId: string;
@@ -67,8 +76,12 @@ export interface UpiPaymentOrder {
   upiVpa: string;
   upiPayeeName: string;
   upiPaymentUri: string;
+  qrOptions?: UpiQrOption[];
+  selectedQrId?: string;
   expiresAt: string;
   createdAt: string;
+  userUtr?: string;
+  utrSubmittedAt?: string;
   matchedAmountPaise?: number;
   matchedAmountRupees?: number;
   matchedUtr?: string;
@@ -79,6 +92,16 @@ export interface UpiPaymentOrder {
   verificationReason?: string;
   verificationSource?: string;
   diagnostics?: UpiOrderDiagnostics;
+}
+
+export interface UtrVerificationResponse {
+  success: boolean;
+  verified: boolean;
+  message: string;
+  code?: 'DUPLICATE_UTR' | 'UTR_NOT_FOUND' | 'AMOUNT_MISMATCH' | 'ORDER_EXPIRED' | 'INVALID_UTR' | 'IMAP_ERROR';
+  order?: UpiPaymentOrder;
+  telegramInviteLink?: string;
+  maskedUtr?: string;
 }
 
 export interface PaymentVerificationScanResponse {
@@ -104,8 +127,9 @@ export interface PaymentVerificationScanResponse {
 export interface UpiConfig {
   upiVpa: string;
   payeeName: string;
-  paiseMinRange: number;
-  paiseMaxRange: number;
+  paiseMinRange?: number;
+  paiseMaxRange?: number;
+  qrOptions?: UpiQrOption[];
 }
 
 export interface TelegramConfig {
@@ -120,7 +144,7 @@ export type SortOption = 'latest' | 'oldest' | 'title-asc' | 'title-desc';
 
 export interface InfoModalContent {
   title: string;
-  type: 'about' | 'contact' | 'terms' | 'privacy';
+  type: 'about' | 'contact' | 'terms' | 'privacy' | 'support';
 }
 
 export interface GmailConfigStatus {
