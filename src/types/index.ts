@@ -53,21 +53,6 @@ export interface UpiOrderDiagnostics {
   uriSample: string;
 }
 
-export type UpiQrProvider = 'slice' | 'fampay' | 'bhim' | 'custom';
-
-export interface UpiQrOption {
-  id: string;
-  provider: UpiQrProvider;
-  label: string; // e.g. "Slice QR", "FamPay QR", "BHIM QR"
-  upiVpa: string;
-  payeeName: string;
-  qrImageUrl?: string; // Optional uploaded/hosted QR image URL or data URI
-  isActive: boolean;
-  limitReached?: boolean; // Mark true when daily/txn limit hits so fallback kicks in
-  priority?: number; // Lower number = higher priority
-  note?: string;
-}
-
 export interface UpiPaymentOrder {
   orderId: string;
   movieId: string;
@@ -82,10 +67,6 @@ export interface UpiPaymentOrder {
   upiVpa: string;
   upiPayeeName: string;
   upiPaymentUri: string;
-  selectedQrProvider?: UpiQrProvider | string;
-  selectedQrLabel?: string;
-  selectedQrImageUrl?: string;
-  availableQrOptions?: UpiQrOption[];
   expiresAt: string;
   createdAt: string;
   matchedAmountPaise?: number;
@@ -98,25 +79,6 @@ export interface UpiPaymentOrder {
   verificationReason?: string;
   verificationSource?: string;
   diagnostics?: UpiOrderDiagnostics;
-}
-
-export interface ManualUtrSubmissionRequest {
-  orderId: string;
-  utr: string;
-  payerEmail?: string;
-  qrProvider?: string;
-}
-
-export interface ManualUtrSubmissionResponse {
-  success: boolean;
-  orderId: string;
-  status: 'pending' | 'verified' | 'expired' | 'failed' | 'needs_review';
-  message: string;
-  telegramInviteLink?: string;
-  matchedUtr?: string;
-  maskedUtr?: string;
-  verifiedAt?: string;
-  order?: UpiPaymentOrder;
 }
 
 export interface PaymentVerificationScanResponse {
@@ -144,12 +106,6 @@ export interface UpiConfig {
   payeeName: string;
   paiseMinRange: number;
   paiseMaxRange: number;
-  qrOptions?: UpiQrOption[];
-  autoFallbackOnLimit?: boolean;
-  manualUtrEnabled?: boolean;
-  supportUrl?: string; // e.g. "https://t.me/YourSupportUsername"
-  supportLabel?: string; // e.g. "Support Team"
-  howToBuySteps?: string[];
 }
 
 export interface TelegramConfig {
@@ -271,8 +227,8 @@ export interface MovieAnalytics {
   verifiedOrders: number;
   pendingOrders: number;
   expiredOrders: number;
-  totalRevenue: number; // Sum of verified order amounts
-  uniqueBuyers: number; // Unique UTR count for this movie
+  totalRevenue: number;         // Sum of verified order amounts
+  uniqueBuyers: number;         // Unique UTR count for this movie
 }
 
 export interface AnalyticsSummary {
@@ -296,8 +252,6 @@ export interface UserOrderRecord {
   payableAmount: number;
   status: 'pending' | 'verified' | 'expired' | 'failed' | 'needs_review';
   telegramInviteLink?: string;
-  matchedUtr?: string;
-  maskedUtr?: string;
   verifiedAt?: string;
   createdAt: string;
   savedAt: number; // Client-side timestamp when saved to localStorage
