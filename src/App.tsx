@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { Movie, TelegramConfig, InfoModalContent } from './types';
+import { Clock, ArrowRight, X } from 'lucide-react';
+import { Movie, TelegramConfig, InfoModalContent, UserOrderRecord } from './types';
 import {
   INITIAL_TELEGRAM_CONFIG,
   resolveFeaturedMovie,
@@ -24,6 +25,34 @@ import {
 } from './i18n/translations';
 
 const LOCAL_FALLBACK_MOVIES: Movie[] = [];
+const RECOVERY_STORAGE_KEY = 'flixvault_my_orders';
+const PENDING_ORDER_TTL_MS = 15 * 60 * 1000;
+
+function getLatestPendingOrderFromStorage(): UserOrderRecord | null {
+  try {
+    const raw = localStorage.getItem(RECOVERY_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: UserOrderRecord[] = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+
+    const now = Date.now();
+    const activePending = parsed
+      .filter((o) => {
+        if (!o || o.status !== 'pending') return false;
+        const ts = o.createdAt ? new Date(o.createdAt).getTime() : Number(o.savedAt || 0);
+        return ts > 0 && now - ts < PENDING_ORDER_TTL_MS;
+      })
+      .sort((a, b) => {
+        const aTs = a.createdAt ? new Date(a.createdAt).getTime() : Number(a.savedAt || 0);
+        const bTs = b.createdAt ? new Date(b.createdAt).getTime() : Number(b.savedAt || 0);
+        return bTs - aTs;
+      });
+
+    return activePending[0] || null;
+  } catch {
+    return null;
+  }
+}
 
 export default function App() {
   const [showSplash, setShowSplash] = useState(true);
@@ -43,6 +72,16 @@ export default function App() {
   const [detailsMovie, setDetailsMovie] = useState<Movie | null>(null);
   const [purchaseMovie, setPurchaseMovie] = useState<Movie | null>(null);
   const [infoModalContent, setInfoModalContent] = useState<InfoModalContent | null>(null);
+
+  const [pendingOrderBanner, setPendingOrderBanner] = useState<UserOrderRecord | null>(() =>
+    getLatestPendingOrderFromStorage()
+  );
+  const [dismissedOrderId, setDismissedOrderId] = useState<string | null>(null);
+
+  const syncPendingOrderBanner = useCallback(() => {
+    const latest = getLatestPendingOrderFromStorage();
+    setPendingOrderBanner(latest);
+  }, []);
 
   const handleChangeLanguage = useCallback((nextLang: AppLanguage) => {
     setLanguage(nextLang);
@@ -145,8 +184,9 @@ export default function App() {
   useEffect(() => {
     loadPublicStorefront();
     loadAnnouncement();
+    syncPendingOrderBanner();
     api.checkAdminSession().then(setIsAdminAuthenticated).catch(() => {});
-  }, [loadPublicStorefront, loadAnnouncement]);
+  }, [loadPublicStorefront, loadAnnouncement, syncPendingOrderBanner]);
 
   useEffect(() => {
     if (adminPanelOpen) loadAdminData();
@@ -157,6 +197,20 @@ export default function App() {
     () => resolveSecondaryMovies(movies, primaryFeaturedMovie?.id),
     [movies, primaryFeaturedMovie]
   );
+
+  const handleResumePendingOrder = useCallback(() => {
+    if (!pendingOrderBanner) return;
+    const matchedMovie =
+      movies.find((m) => m.id === pendingOrderBanner.movieId) ||
+      movies.find((m) => m.title === pendingOrderBanner.movieTitle) ||
+      primaryFeaturedMovie;
+
+    if (matchedMovie) {
+      setPurchaseMovie(matchedMovie);
+    } else {
+      navigateTo('/my-orders');
+    }
+  }, [pendingOrderBanner, movies, primaryFeaturedMovie, navigateTo]);
 
   // HANDLERS
   const handleNavigate = useCallback(
@@ -299,7 +353,12 @@ export default function App() {
         />
 
         <main className="flex-1">
-          <MyOrdersPage onBack={() => navigateTo('/')} />
+          <MyOrdersPage
+            onBack={() => {
+              syncPendingOrderBanner();
+              navigateTo('/');
+            }}
+          />
         </main>
 
         <Footer
@@ -316,6 +375,11 @@ export default function App() {
     );
   }
 
+  const showActiveOrderBanner =
+    !!pendingOrderBanner &&
+    !purchaseMovie &&
+    dismissedOrderId !== pendingOrderBanner.orderId;
+
   // ROUTE: / (Home)
   return (
     <div className="min-h-screen bg-[#08070d] text-zinc-100 flex flex-col selection:bg-purple-600 selection:text-white">
@@ -329,6 +393,47 @@ export default function App() {
         language={language}
         onChangeLanguage={handleChangeLanguage}
       />
+
+      {/* AUTO-REOPEN LAST ACTIVE ORDER BANNER */}
+      {showActiveOrderBanner && pendingOrderBanner && (
+        <div className="w-full bg-gradient-to-r from-[#1a1033] via-[#211342] to-[#1a1033] border-b border-purple-600/50 px-3 sm:px-6 py-2.5">
+          <div className="max-w-5xl mx-auto flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-7 h-7 rounded-full bg-amber-500/20 border border-amber-400/40 flex items-center justify-center shrink-0">
+                <Clock className="w-3.5 h-3.5 text-amber-300" />
+              </span>
+              <div className="min-w-0 text-xs">
+                <div className="font-bold text-white truncate">
+                  Pending Order: {pendingOrderBanner.movieTitle}
+                </div>
+                <div className="text-[11px] text-purple-200/80 font-mono truncate">
+                  {pendingOrderBanner.orderId} · ₹{Number(pendingOrderBanner.payableAmount || 0).toFixed(2)}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleResumePendingOrder}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold shadow-md shadow-purple-950 transition-colors cursor-pointer"
+              >
+                <span>Enter UTR</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissedOrderId(pendingOrderBanner.orderId)}
+                className="p-1.5 rounded-full text-zinc-400 hover:text-white hover:bg-purple-950/60 transition-colors cursor-pointer"
+                aria-label="Dismiss pending order banner"
+                title="Dismiss"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <main className="flex-1 flex flex-col">
         {/* FEATURED HERO */}
@@ -421,7 +526,11 @@ export default function App() {
 
       <PurchaseModal
         movie={purchaseMovie}
-        onClose={() => setPurchaseMovie(null)}
+        onClose={() => {
+          setPurchaseMovie(null);
+          setDismissedOrderId(null);
+          syncPendingOrderBanner();
+        }}
         language={language}
       />
 
