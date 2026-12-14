@@ -17,11 +17,17 @@ import { Footer } from './components/Footer';
 import { MyOrdersPage } from './components/MyOrdersPage';
 import { SplashScreen } from './components/SplashScreen';
 import { MoviePosterArt } from './components/MoviePosterArt';
+import {
+  AppLanguage,
+  getSavedLanguage,
+  saveLanguagePreference,
+} from './i18n/translations';
 
 const LOCAL_FALLBACK_MOVIES: Movie[] = [];
 
 export default function App() {
   const [showSplash, setShowSplash] = useState(true);
+  const [language, setLanguage] = useState<AppLanguage>(() => getSavedLanguage());
   const [movies, setMovies] = useState<Movie[]>([]);
   const [adminMovies, setAdminMovies] = useState<Movie[]>([]);
   const [telegramConfig, setTelegramConfig] = useState<TelegramConfig>(INITIAL_TELEGRAM_CONFIG);
@@ -37,6 +43,11 @@ export default function App() {
   const [detailsMovie, setDetailsMovie] = useState<Movie | null>(null);
   const [purchaseMovie, setPurchaseMovie] = useState<Movie | null>(null);
   const [infoModalContent, setInfoModalContent] = useState<InfoModalContent | null>(null);
+
+  const handleChangeLanguage = useCallback((nextLang: AppLanguage) => {
+    setLanguage(nextLang);
+    saveLanguagePreference(nextLang);
+  }, []);
 
   // ROUTING
   const [currentRoute, setCurrentRoute] = useState<string>(() =>
@@ -283,6 +294,8 @@ export default function App() {
           onOpenMyOrders={() => navigateTo('/my-orders')}
           announcementText={announcement}
           announcementEnabled={announcementEnabled}
+          language={language}
+          onChangeLanguage={handleChangeLanguage}
         />
 
         <main className="flex-1">
@@ -313,6 +326,8 @@ export default function App() {
         onOpenMyOrders={() => navigateTo('/my-orders')}
         announcementText={announcement}
         announcementEnabled={announcementEnabled}
+        language={language}
+        onChangeLanguage={handleChangeLanguage}
       />
 
       <main className="flex-1 flex flex-col">
@@ -407,6 +422,7 @@ export default function App() {
       <PurchaseModal
         movie={purchaseMovie}
         onClose={() => setPurchaseMovie(null)}
+        language={language}
       />
 
       <MovieDetailsModal
