@@ -2,7 +2,6 @@ import React, { useState, useRef, useEffect } from 'react';
 import {
   Film,
   Sparkles,
-  Lock,
   Megaphone,
   Package,
   LifeBuoy,
@@ -30,7 +29,6 @@ interface HeaderProps {
 export const Header: React.FC<HeaderProps> = ({
   hasSecondaryMovies,
   onNavigate,
-  onOpenAdminAccess,
   onOpenMyOrders,
   announcementText,
   announcementEnabled = true,
@@ -114,7 +112,7 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
 
             {/* Navigation */}
-            <div className="flex items-center gap-1 sm:gap-2 text-xs font-medium shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2.5 text-xs font-medium shrink-0">
               <button
                 onClick={() => onNavigate('featured-showcase')}
                 className="text-zinc-300 hover:text-white transition-colors cursor-pointer hidden md:inline whitespace-nowrap"
@@ -181,7 +179,7 @@ export const Header: React.FC<HeaderProps> = ({
               {onOpenMyOrders && (
                 <button
                   onClick={onOpenMyOrders}
-                  className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-full bg-purple-600/20 hover:bg-purple-600/35 text-purple-200 hover:text-white border border-purple-500/50 transition-all cursor-pointer font-semibold text-[11px] sm:text-xs shadow-sm whitespace-nowrap"
+                  className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-full bg-purple-600/20 hover:bg-purple-600/35 text-purple-200 hover:text-white border border-purple-500/50 transition-all cursor-pointer font-semibold text-[11px] sm:text-xs shadow-sm whitespace-nowrap"
                   title={t.myOrders}
                   aria-label={t.myOrders}
                 >
@@ -195,7 +193,7 @@ export const Header: React.FC<HeaderProps> = ({
                 href="https://t.me/Owner_helpbot"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-full bg-emerald-950/50 hover:bg-emerald-900/60 text-emerald-300 hover:text-emerald-200 border border-emerald-700/50 transition-all font-semibold text-[11px] sm:text-xs whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-full bg-emerald-950/50 hover:bg-emerald-900/60 text-emerald-300 hover:text-emerald-200 border border-emerald-700/50 transition-all font-semibold text-[11px] sm:text-xs whitespace-nowrap"
                 title={t.supportTeam}
                 aria-label={t.supportTeam}
               >
@@ -208,18 +206,6 @@ export const Header: React.FC<HeaderProps> = ({
                 <Sparkles className="w-2.5 h-2.5 text-purple-400" />
                 <span>4K MASTER</span>
               </span>
-
-              {onOpenAdminAccess && (
-                <button
-                  onClick={onOpenAdminAccess}
-                  className="inline-flex items-center justify-center gap-1.5 p-1.5 sm:px-2.5 sm:py-1.5 rounded-full text-zinc-400 hover:text-purple-300 hover:bg-purple-950/40 border border-purple-950/40 hover:border-purple-800/60 transition-all cursor-pointer font-medium text-xs whitespace-nowrap"
-                  title="Open Admin Access Portal"
-                  aria-label="Open Admin Access Portal"
-                >
-                  <Lock className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-                  <span className="hidden sm:inline">{t.admin}</span>
-                </button>
-              )}
             </div>
           </div>
         </div>
