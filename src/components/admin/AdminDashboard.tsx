@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Film,
   Plus,
@@ -25,6 +25,8 @@ import {
   Copy,
   Check,
   Flag,
+  Search,
+  X,
 } from 'lucide-react';
 import {
   Movie,
@@ -91,6 +93,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [notification, setNotification] = useState<string | null>(null);
 
   const [upiOrders, setUpiOrders] = useState<UpiPaymentOrder[]>([]);
+  const [orderSearchQuery, setOrderSearchQuery] = useState('');
   const [upiConfig, setUpiConfig] = useState<UpiConfig>({
     upiVpa: 'flixvault@upi',
     payeeName: 'FlixVault Cinema',
@@ -130,6 +133,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       }
     })();
   }, []);
+
+  const filteredUpiOrders = useMemo(() => {
+    const q = orderSearchQuery.trim().toLowerCase();
+    if (!q) return upiOrders;
+
+    return upiOrders.filter((order: any) => {
+      const fields = [
+        order.orderId,
+        order.userUtr,
+        order.matchedUtr,
+        order.maskedUtr,
+        order.fampayTxnId,
+        order.movieTitle,
+        order.status,
+      ];
+      return fields.some((val) => String(val || '').toLowerCase().includes(q));
+    });
+  }, [upiOrders, orderSearchQuery]);
 
   const handleCopyText = (key: string, value?: string) => {
     if (!value) return;
@@ -847,7 +868,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h3 className="font-bold text-white text-base font-['Outfit']">
-                    Pay-Per-Movie UPI Orders ({upiOrders.length})
+                    Pay-Per-Movie UPI Orders ({filteredUpiOrders.length}
+                    {orderSearchQuery.trim() ? ` / ${upiOrders.length}` : ''})
                   </h3>
                   <p className="text-xs text-zinc-400 mt-0.5">
                     Verified via submitted 12-digit UTR with one-time use &amp; risk flag check.
@@ -873,6 +895,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
 
+              {/* Search by Order ID or UTR */}
+              <div className="relative">
+                <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={orderSearchQuery}
+                  onChange={(e) => setOrderSearchQuery(e.target.value)}
+                  placeholder="Search by Order ID (FLX-...) or 12-digit UTR..."
+                  className="w-full pl-9 pr-9 py-2.5 bg-[#140f24] border border-purple-950/80 focus:border-purple-500 rounded-xl text-xs sm:text-sm text-white placeholder-zinc-500 font-mono focus:outline-none"
+                />
+                {orderSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setOrderSearchQuery('')}
+                    className="p-1 text-zinc-400 hover:text-white rounded-md absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer"
+                    title="Clear search"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
               {verificationSummary && (
                 <div className="p-3.5 rounded-xl bg-purple-950/30 border border-purple-800/40 text-xs">
                   <div className="flex flex-wrap items-center gap-3">
@@ -889,13 +933,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               )}
 
-              {upiOrders.length === 0 ? (
-                <div className="p-8 text-center text-xs text-zinc-500 rounded-xl bg-[#120d20] border border-purple-950/40">
-                  No orders yet.
+              {filteredUpiOrders.length === 0 ? (
+                <div className="p-8 text-center text-xs text-zinc-500 rounded-xl bg-[#120d20] border border-purple-950/40 space-y-2">
+                  <p>
+                    {orderSearchQuery.trim()
+                      ? `No matching order found for "${orderSearchQuery.trim()}".`
+                      : 'No orders yet.'}
+                  </p>
+                  {orderSearchQuery.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setOrderSearchQuery('')}
+                      className="px-3 py-1.5 rounded-lg bg-purple-950/70 hover:bg-purple-900 text-purple-200 text-xs font-semibold cursor-pointer"
+                    >
+                      Clear Filter
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="divide-y divide-purple-950/40 border border-purple-950/50 rounded-xl overflow-hidden bg-[#120d20]">
-                  {upiOrders.map((order: any) => {
+                  {filteredUpiOrders.map((order: any) => {
                     const isVerified = order.status === 'verified';
                     const isNeedsReview = order.status === 'needs_review';
                     const isExpired = order.status === 'expired';
