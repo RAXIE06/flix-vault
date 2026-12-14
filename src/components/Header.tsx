@@ -1,6 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
 import {
-  Film,
   Sparkles,
   Megaphone,
   Package,
@@ -100,12 +99,9 @@ export const Header: React.FC<HeaderProps> = ({
             {/* Logo */}
             <button
               onClick={() => onNavigate('featured-showcase')}
-              className="flex items-center gap-1.5 sm:gap-2 text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500 rounded-md py-1 cursor-pointer shrink-0"
+              className="flex items-center text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500 rounded-md py-1 cursor-pointer shrink-0"
               aria-label="FlixVault Home"
             >
-              <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-gradient-to-br from-purple-600 to-violet-900 flex items-center justify-center shadow-md shadow-purple-950/60 ring-1 ring-purple-400/30 group-hover:scale-105 transition-transform duration-200">
-                <Film className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-purple-100" />
-              </div>
               <span className="text-base sm:text-xl font-bold tracking-tight text-white font-['Outfit'] whitespace-nowrap">
                 Flix<span className="text-purple-400">Vault</span>
               </span>
@@ -134,7 +130,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <button
                   type="button"
                   onClick={() => setLangMenuOpen((prev) => !prev)}
-                  className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-full bg-[#150f26] hover:bg-purple-950/70 text-purple-200 border border-purple-700/50 transition-all cursor-pointer font-semibold text-[11px] sm:text-xs whitespace-nowrap"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#150f26] hover:bg-purple-950/70 text-purple-200 border border-purple-700/50 transition-all cursor-pointer font-semibold text-[11px] sm:text-xs whitespace-nowrap"
                   title="Select Language"
                   aria-label="Select Language"
                 >
