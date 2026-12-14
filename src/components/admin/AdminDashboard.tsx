@@ -18,7 +18,6 @@ import {
   Mail,
   Zap,
   AlertTriangle,
-  XCircle,
   LogOut,
   BarChart3,
   Megaphone,
@@ -57,9 +56,9 @@ interface AdminDashboardProps {
 }
 
 const DEFAULT_QR_DRAFTS: UpiQrOption[] = [
-  { id: 'slice', label: 'Slice QR', upiVpa: '', payeeName: 'FlixVault Cinema', qrImageUrl: '', enabled: true },
-  { id: 'fampay', label: 'FamPay QR', upiVpa: '', payeeName: 'FlixVault Cinema', qrImageUrl: '', enabled: true },
-  { id: 'bhim', label: 'BHIM QR', upiVpa: '', payeeName: 'FlixVault Cinema', qrImageUrl: '', enabled: true },
+  { id: 'qr-1', label: 'Payment QR 1', upiVpa: '', payeeName: 'FlixVault Cinema', qrImageUrl: '', enabled: true },
+  { id: 'qr-2', label: 'Payment QR 2', upiVpa: '', payeeName: 'FlixVault Cinema', qrImageUrl: '', enabled: true },
+  { id: 'qr-3', label: 'Payment QR 3', upiVpa: '', payeeName: 'FlixVault Cinema', qrImageUrl: '', enabled: true },
 ];
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -182,13 +181,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setUpiVpaDraft(cfg.upiVpa || '');
       setUpiPayeeDraft(cfg.payeeName || 'FlixVault Cinema');
 
-      const mergedQrs = DEFAULT_QR_DRAFTS.map((def) => {
+      const mergedQrs = DEFAULT_QR_DRAFTS.map((def, idx) => {
         const found = Array.isArray(cfg.qrOptions)
-          ? cfg.qrOptions.find((item) => item.id === def.id)
+          ? cfg.qrOptions.find((item) => item.id === def.id) || cfg.qrOptions[idx]
           : undefined;
         return {
           ...def,
           ...(found || {}),
+          id: def.id,
+          label: def.label,
           upiVpa: found?.upiVpa || cfg.upiVpa || '',
           payeeName: found?.payeeName || cfg.payeeName || 'FlixVault Cinema',
           qrImageUrl: found?.qrImageUrl || '',
@@ -212,9 +213,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleSaveUpiConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const normalizedQrs = qrDrafts.map((q) => ({
-        id: q.id,
-        label: q.label,
+      const normalizedQrs = qrDrafts.map((q, idx) => ({
+        id: q.id || `qr-${idx + 1}`,
+        label: `Payment QR ${idx + 1}`,
         upiVpa: (q.upiVpa || upiVpaDraft).trim(),
         payeeName: (q.payeeName || upiPayeeDraft || 'FlixVault Cinema').trim(),
         qrImageUrl: (q.qrImageUrl || '').trim(),
@@ -227,7 +228,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         qrOptions: normalizedQrs,
       });
       setUpiConfig(res.upiConfig);
-      setNotification('UPI payee & multiple QR options updated successfully on server.');
+      setNotification('UPI payee & QR options updated successfully on server.');
     } catch (err: any) {
       setNotification(`Failed to update UPI settings: ${err.message}`);
     }
@@ -358,7 +359,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
         <div className="flex-1">
           <strong className="font-semibold text-amber-300">Fixed UPI + Manual UTR Mode: </strong>
-          <span>Fixed movie pricing, multi-QR options (Slice, FamPay, BHIM), and one-time UTR verification.</span>
+          <span>Fixed movie pricing, multiple QR options, and one-time UTR verification.</span>
         </div>
       </div>
 
@@ -769,10 +770,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                 </div>
 
-                {/* Slice, FamPay, BHIM QR Options */}
                 <div className="space-y-3">
                   <div className="text-xs font-bold text-purple-300">
-                    Multiple QR Options (Slice, FamPay, BHIM)
+                    Multiple QR Options
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                     {qrDrafts.map((qrItem, idx) => (
@@ -839,7 +839,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     Pay-Per-Movie UPI Orders ({upiOrders.length})
                   </h3>
                   <p className="text-xs text-zinc-400 mt-0.5">
-                    Verified via submitted 12-digit UTR matched against Gmail alerts.
+                    Verified via submitted 12-digit UTR with one-time use check.
                   </p>
                 </div>
 
@@ -872,7 +872,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       {verificationSummary.ordersNeedsReviewCount} Needs Review
                     </span>
                     <span className="text-zinc-400 font-mono text-[11px]">
-                      {verificationSummary.scannedEmailsCount} emails inspected
+                      {verificationSummary.scannedEmailsCount} records inspected
                     </span>
                   </div>
                 </div>
