@@ -1,5 +1,20 @@
-import React from 'react';
-import { Film, Sparkles, Lock, Megaphone, Package, LifeBuoy } from 'lucide-react';
+import React, { useState, useRef, useEffect } from 'react';
+import {
+  Film,
+  Sparkles,
+  Lock,
+  Megaphone,
+  Package,
+  LifeBuoy,
+  Globe,
+  Check,
+  ChevronDown,
+} from 'lucide-react';
+import {
+  AppLanguage,
+  LANGUAGE_OPTIONS,
+  TRANSLATIONS,
+} from '../i18n/translations';
 
 interface HeaderProps {
   hasSecondaryMovies: boolean;
@@ -8,6 +23,8 @@ interface HeaderProps {
   onOpenMyOrders?: () => void;
   announcementText?: string;
   announcementEnabled?: boolean;
+  language: AppLanguage;
+  onChangeLanguage: (lang: AppLanguage) => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -17,7 +34,29 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenMyOrders,
   announcementText,
   announcementEnabled = true,
+  language,
+  onChangeLanguage,
 }) => {
+  const [langMenuOpen, setLangMenuOpen] = useState(false);
+  const langMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const t = TRANSLATIONS[language] || TRANSLATIONS.hinglish;
+  const activeLangOption =
+    LANGUAGE_OPTIONS.find((opt) => opt.code === language) || LANGUAGE_OPTIONS[1];
+
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (
+        langMenuRef.current &&
+        !langMenuRef.current.contains(event.target as Node)
+      ) {
+        setLangMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
   const fallback =
     '📢 Welcome to FlixVault — Buy any movie for just ₹19! Instant Telegram delivery. Support: @Owner_helpbot';
   const notice = announcementText || fallback;
@@ -59,11 +98,11 @@ export const Header: React.FC<HeaderProps> = ({
       {/* MAIN HEADER */}
       <header className="sticky top-0 z-40 w-full bg-[#08070d]/95 backdrop-blur-md border-b border-purple-950/40">
         <div className="max-w-5xl mx-auto px-3 sm:px-6">
-          <div className="flex items-center justify-between gap-2 h-14 sm:h-16">
+          <div className="flex items-center justify-between gap-1.5 sm:gap-2 h-14 sm:h-16">
             {/* Logo */}
             <button
               onClick={() => onNavigate('featured-showcase')}
-              className="flex items-center gap-2 text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500 rounded-md py-1 cursor-pointer shrink-0"
+              className="flex items-center gap-1.5 sm:gap-2 text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-500 rounded-md py-1 cursor-pointer shrink-0"
               aria-label="FlixVault Home"
             >
               <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-gradient-to-br from-purple-600 to-violet-900 flex items-center justify-center shadow-md shadow-purple-950/60 ring-1 ring-purple-400/30 group-hover:scale-105 transition-transform duration-200">
@@ -75,7 +114,7 @@ export const Header: React.FC<HeaderProps> = ({
             </button>
 
             {/* Navigation */}
-            <div className="flex items-center gap-1.5 sm:gap-2.5 text-xs font-medium shrink-0">
+            <div className="flex items-center gap-1 sm:gap-2 text-xs font-medium shrink-0">
               <button
                 onClick={() => onNavigate('featured-showcase')}
                 className="text-zinc-300 hover:text-white transition-colors cursor-pointer hidden md:inline whitespace-nowrap"
@@ -92,31 +131,77 @@ export const Header: React.FC<HeaderProps> = ({
                 </button>
               )}
 
-              {/* Prominent My Orders Button */}
+              {/* Language Selector */}
+              <div className="relative" ref={langMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setLangMenuOpen((prev) => !prev)}
+                  className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-full bg-[#150f26] hover:bg-purple-950/70 text-purple-200 border border-purple-700/50 transition-all cursor-pointer font-semibold text-[11px] sm:text-xs whitespace-nowrap"
+                  title="Select Language"
+                  aria-label="Select Language"
+                >
+                  <Globe className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                  <span>{activeLangOption.shortLabel}</span>
+                  <ChevronDown className="w-3 h-3 text-purple-400 shrink-0" />
+                </button>
+
+                {langMenuOpen && (
+                  <div className="absolute right-0 mt-2 w-44 rounded-2xl bg-[#120d22] border border-purple-700/60 shadow-2xl shadow-black/90 py-1.5 z-50">
+                    <div className="px-3 py-1 text-[10px] font-mono uppercase tracking-wider text-zinc-400 border-b border-purple-950/60">
+                      Language / भाषा
+                    </div>
+                    {LANGUAGE_OPTIONS.map((opt) => {
+                      const isSelected = opt.code === language;
+                      return (
+                        <button
+                          key={opt.code}
+                          type="button"
+                          onClick={() => {
+                            onChangeLanguage(opt.code);
+                            setLangMenuOpen(false);
+                          }}
+                          className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'bg-purple-600/30 text-white font-bold'
+                              : 'text-zinc-300 hover:bg-purple-950/50 hover:text-white'
+                          }`}
+                        >
+                          <span>{opt.label}</span>
+                          {isSelected && (
+                            <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* My Orders Button */}
               {onOpenMyOrders && (
                 <button
                   onClick={onOpenMyOrders}
-                  className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full bg-purple-600/20 hover:bg-purple-600/35 text-purple-200 hover:text-white border border-purple-500/50 transition-all cursor-pointer font-semibold text-[11px] sm:text-xs shadow-sm whitespace-nowrap"
-                  title="View my purchased movies"
-                  aria-label="View my purchases"
+                  className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-full bg-purple-600/20 hover:bg-purple-600/35 text-purple-200 hover:text-white border border-purple-500/50 transition-all cursor-pointer font-semibold text-[11px] sm:text-xs shadow-sm whitespace-nowrap"
+                  title={t.myOrders}
+                  aria-label={t.myOrders}
                 >
                   <Package className="w-3.5 h-3.5 text-purple-300 shrink-0" />
-                  <span>My Orders</span>
+                  <span>{t.myOrders}</span>
                 </button>
               )}
 
-              {/* Support Team Button */}
+              {/* Support Button */}
               <a
                 href="https://t.me/Owner_helpbot"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-full bg-emerald-950/50 hover:bg-emerald-900/60 text-emerald-300 hover:text-emerald-200 border border-emerald-700/50 transition-all font-semibold text-[11px] sm:text-xs whitespace-nowrap"
-                title="Contact Support Team on Telegram"
-                aria-label="Support Team"
+                className="inline-flex items-center gap-1 px-2 sm:px-3 py-1.5 rounded-full bg-emerald-950/50 hover:bg-emerald-900/60 text-emerald-300 hover:text-emerald-200 border border-emerald-700/50 transition-all font-semibold text-[11px] sm:text-xs whitespace-nowrap"
+                title={t.supportTeam}
+                aria-label={t.supportTeam}
               >
                 <LifeBuoy className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline">Support Team</span>
-                <span className="sm:hidden">Support</span>
+                <span className="hidden sm:inline">{t.supportTeam}</span>
+                <span className="sm:hidden">{t.support}</span>
               </a>
 
               <span className="hidden lg:inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono tracking-wider bg-purple-950/80 border border-purple-800/40 text-purple-300 whitespace-nowrap">
@@ -132,7 +217,7 @@ export const Header: React.FC<HeaderProps> = ({
                   aria-label="Open Admin Access Portal"
                 >
                   <Lock className="w-3.5 h-3.5 text-purple-400 shrink-0" />
-                  <span className="hidden sm:inline">Admin</span>
+                  <span className="hidden sm:inline">{t.admin}</span>
                 </button>
               )}
             </div>
