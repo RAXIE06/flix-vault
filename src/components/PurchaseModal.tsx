@@ -15,6 +15,9 @@ import {
   HelpCircle,
   KeyRound,
   LifeBuoy,
+  Smartphone,
+  ClipboardCheck,
+  Sparkles,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { Movie, UpiPaymentOrder, UserOrderRecord, UpiQrOption } from '../types';
@@ -28,10 +31,27 @@ interface PurchaseModalProps {
 const RECOVERY_STORAGE_KEY = 'flixvault_my_orders';
 
 const DEFAULT_QR_OPTIONS: UpiQrOption[] = [
-  { id: 'slice', label: 'Slice QR', upiVpa: '', payeeName: 'FlixVault Cinema', enabled: true },
-  { id: 'fampay', label: 'FamPay QR', upiVpa: '', payeeName: 'FlixVault Cinema', enabled: true },
-  { id: 'bhim', label: 'BHIM QR', upiVpa: '', payeeName: 'FlixVault Cinema', enabled: true },
+  { id: 'qr-1', label: 'Payment QR 1', upiVpa: '', payeeName: 'FlixVault Cinema', enabled: true },
+  { id: 'qr-2', label: 'Payment QR 2', upiVpa: '', payeeName: 'FlixVault Cinema', enabled: true },
+  { id: 'qr-3', label: 'Payment QR 3', upiVpa: '', payeeName: 'FlixVault Cinema', enabled: true },
 ];
+
+function formatQrLabel(qr: UpiQrOption, idx: number): string {
+  const raw = (qr.label || '').trim();
+  if (!raw || /slice|fampay|bhim/i.test(raw)) {
+    return `Payment QR ${idx + 1}`;
+  }
+  return raw;
+}
+
+function cleanUserText(msg?: string): string {
+  const text = String(msg || '').trim();
+  if (!text) return 'UTR match nahi hua. Kripya dubara check karein.';
+  if (/email\s*alert/i.test(text)) {
+    return 'UTR match nahi hua. Payment complete karke sahi 12-digit UTR dubara enter karein.';
+  }
+  return text;
+}
 
 function saveOrderToLocalStorage(order: UpiPaymentOrder) {
   try {
@@ -62,8 +82,9 @@ function saveOrderToLocalStorage(order: UpiPaymentOrder) {
 export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) => {
   const [order, setOrder] = useState<UpiPaymentOrder | null>(null);
   const [qrOptions, setQrOptions] = useState<UpiQrOption[]>(DEFAULT_QR_OPTIONS);
-  const [selectedQrId, setSelectedQrId] = useState<string>('slice');
+  const [selectedQrId, setSelectedQrId] = useState<string>('qr-1');
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [guideImageUrl, setGuideImageUrl] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [switchingQr, setSwitchingQr] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -73,7 +94,6 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
   const [showHowToBuy, setShowHowToBuy] = useState(false);
   const [qrHint, setQrHint] = useState<string | null>(null);
 
-  // Manual UTR state
   const [utrInput, setUtrInput] = useState('');
   const [verifyingUtr, setVerifyingUtr] = useState(false);
   const [utrError, setUtrError] = useState<string | null>(null);
@@ -94,7 +114,6 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
     setQrDataUrl(qrUrl);
   };
 
-  // Initial order creation
   useEffect(() => {
     let isMounted = true;
 
@@ -118,10 +137,18 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
       try {
         let initialQrId: string | undefined;
         try {
-          const settingsRes = await api.getPublicSettings();
+          const settingsRes: any = await api.getPublicSettings();
+          if (settingsRes?.howToBuyImageUrl && isMounted) {
+            setGuideImageUrl(settingsRes.howToBuyImageUrl);
+          }
           const configuredOptions = settingsRes?.upiConfig?.qrOptions;
           if (Array.isArray(configuredOptions) && configuredOptions.length > 0) {
-            const activeOpts = configuredOptions.filter((q) => q.enabled !== false);
+            const activeOpts = configuredOptions
+              .filter((q: UpiQrOption) => q.enabled !== false)
+              .map((q: UpiQrOption, idx: number) => ({
+                ...q,
+                label: formatQrLabel(q, idx),
+              }));
             if (activeOpts.length > 0 && isMounted) {
               setQrOptions(activeOpts);
               initialQrId = activeOpts[0].id;
@@ -138,11 +165,13 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
         const createdOrder = res.order;
         const resolvedOptions =
           Array.isArray(createdOrder.qrOptions) && createdOrder.qrOptions.length > 0
-            ? createdOrder.qrOptions.filter((q) => q.enabled !== false)
+            ? createdOrder.qrOptions
+                .filter((q) => q.enabled !== false)
+                .map((q, idx) => ({ ...q, label: formatQrLabel(q, idx) }))
             : DEFAULT_QR_OPTIONS;
 
         setQrOptions(resolvedOptions);
-        const activeId = createdOrder.selectedQrId || resolvedOptions[0]?.id || 'slice';
+        const activeId = createdOrder.selectedQrId || resolvedOptions[0]?.id || 'qr-1';
         setSelectedQrId(activeId);
         setOrder(createdOrder);
         saveOrderToLocalStorage(createdOrder);
@@ -168,7 +197,6 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
     };
   }, [movie]);
 
-  // ESC handler
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -196,7 +224,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
       saveOrderToLocalStorage(res.order);
       await renderQrFromOrder(res.order, qrOption);
     } catch (err: any) {
-      setUtrError(err.message || 'Could not switch UPI QR option.');
+      setUtrError(cleanUserText(err.message) || 'Could not switch UPI QR option.');
     } finally {
       setSwitchingQr(false);
     }
@@ -223,7 +251,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
     try {
       const link = document.createElement('a');
       link.href = qrDataUrl;
-      link.download = `FlixVault-${order.orderId}-${selectedQrId.toUpperCase()}-QR.png`;
+      link.download = `FlixVault-${order.orderId}-QR.png`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -261,19 +289,20 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
         };
         setOrder(verifiedOrder);
         saveOrderToLocalStorage(verifiedOrder);
-        setUtrSuccessMsg(response.message || 'Payment verify ho gaya! Aapka link taiyar hai.');
+        setUtrSuccessMsg(cleanUserText(response.message) || 'Payment verify ho gaya! Aapka link taiyar hai.');
       } else {
-        setUtrError(response.message || 'UTR match nahi hua. Kripya dubara check karein.');
+        setUtrError(cleanUserText(response.message));
       }
     } catch (err: any) {
-      setUtrError(err.message || 'UTR verification mein error aaya. Kripya dubara try karein.');
+      setUtrError(cleanUserText(err.message));
     } finally {
       setVerifyingUtr(false);
     }
   };
 
   const activeQrLabel =
-    qrOptions.find((q) => q.id === selectedQrId)?.label || 'UPI QR';
+    qrOptions.find((q, idx) => q.id === selectedQrId)?.label ||
+    formatQrLabel(qrOptions[0] || DEFAULT_QR_OPTIONS[0], 0);
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/85 backdrop-blur-md animate-in fade-in duration-200">
@@ -296,7 +325,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
           </div>
           <div>
             <span className="text-[10px] uppercase font-mono tracking-wider text-purple-400 font-semibold block">
-              Fixed UPI + Manual UTR Checkout
+              Fixed UPI + UTR Checkout
             </span>
             <h2 className="text-lg sm:text-xl font-bold text-white font-['Outfit']">
               {order?.status === 'verified' ? 'Purchase Complete' : 'Pay & Verify UTR'}
@@ -327,19 +356,74 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
           </a>
         </div>
 
-        {/* "Buy Kaise Karein" Step-by-Step Guide */}
+        {/* Visual Infographic Guide: Buy Kaise Karein */}
         {showHowToBuy && (
-          <div className="mb-4 p-3.5 rounded-xl bg-[#140d26] border border-purple-800/50 text-xs text-zinc-300 space-y-2">
-            <div className="font-bold text-purple-300 text-xs flex items-center gap-1.5">
-              <HelpCircle className="w-3.5 h-3.5" />
-              <span>Buy Kaise Karein — Simple Steps</span>
-            </div>
-            <ol className="list-decimal list-inside space-y-1 text-[11px] text-zinc-300 leading-relaxed">
-              <li>Apni pasand ka QR select karein (<strong>Slice QR</strong>, <strong>FamPay QR</strong>, ya <strong>BHIM QR</strong>) aur QR scan ya download karke <strong>exact fixed amount</strong> pay karein.</li>
-              <li>Payment successful hone ke baad UPI app se <strong>12-digit UTR / Ref No.</strong> copy karein.</li>
-              <li>Neeche <strong>UTR Number</strong> box mein paste karke <strong>Verify UTR</strong> par click karein.</li>
-              <li>Email alert se UTR match hote hi turant <strong>One-Time Telegram Link</strong> mil jayega (har UTR sirf ek order ke liye valid hai).</li>
-            </ol>
+          <div className="mb-4 rounded-2xl overflow-hidden bg-gradient-to-b from-[#1a1033] via-[#120b24] to-[#0b0716] border border-purple-600/50 shadow-xl">
+            {guideImageUrl ? (
+              <img
+                src={guideImageUrl}
+                alt="Buy Kaise Karein Guide"
+                className="w-full h-auto object-contain"
+              />
+            ) : (
+              <div className="p-4 space-y-3">
+                <div className="text-center space-y-1">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-purple-600/30 border border-purple-400/40 text-purple-200">
+                    <Sparkles className="w-3 h-3 text-purple-300" />
+                    FlixVault Quick Guide
+                  </span>
+                  <h3 className="text-sm sm:text-base font-extrabold text-white font-['Outfit']">
+                    Movie Access Kaise Milega?
+                  </h3>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="p-2.5 rounded-xl bg-[#0b0716]/90 border border-purple-700/40 flex flex-col items-center text-center space-y-1">
+                    <span className="w-6 h-6 rounded-full bg-purple-600 text-white font-bold text-xs flex items-center justify-center">
+                      1
+                    </span>
+                    <Smartphone className="w-4 h-4 text-purple-300" />
+                    <div className="text-[11px] font-bold text-white leading-tight">
+                      QR Scan &amp; Pay
+                    </div>
+                    <p className="text-[9.5px] text-zinc-400 leading-snug">
+                      Kisi bhi UPI app se fixed amount pay karein
+                    </p>
+                  </div>
+
+                  <div className="p-2.5 rounded-xl bg-[#0b0716]/90 border border-purple-700/40 flex flex-col items-center text-center space-y-1">
+                    <span className="w-6 h-6 rounded-full bg-purple-600 text-white font-bold text-xs flex items-center justify-center">
+                      2
+                    </span>
+                    <ClipboardCheck className="w-4 h-4 text-amber-300" />
+                    <div className="text-[11px] font-bold text-white leading-tight">
+                      UTR Copy Karein
+                    </div>
+                    <p className="text-[9.5px] text-zinc-400 leading-snug">
+                      Payment receipt se 12-digit UTR lein
+                    </p>
+                  </div>
+
+                  <div className="p-2.5 rounded-xl bg-[#0b0716]/90 border border-purple-700/40 flex flex-col items-center text-center space-y-1">
+                    <span className="w-6 h-6 rounded-full bg-emerald-600 text-white font-bold text-xs flex items-center justify-center">
+                      3
+                    </span>
+                    <Send className="w-4 h-4 text-emerald-300" />
+                    <div className="text-[11px] font-bold text-white leading-tight">
+                      Join Channel
+                    </div>
+                    <p className="text-[9.5px] text-zinc-400 leading-snug">
+                      UTR verify karke turant link paayein
+                    </p>
+                  </div>
+                </div>
+
+                <div className="px-3 py-2 rounded-xl bg-emerald-950/40 border border-emerald-700/40 flex items-center justify-between text-[10.5px]">
+                  <span className="text-emerald-200 font-semibold">✓ Instant One-Time Link</span>
+                  <span className="text-zinc-400">1 UTR = 1 Order</span>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -428,13 +512,13 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
                   </div>
                 </div>
 
-                {/* Multiple UPI QR Selector (Slice, FamPay, BHIM) */}
+                {/* Neutral QR Option Selector */}
                 <div className="space-y-1.5">
                   <span className="text-[11px] font-mono uppercase tracking-wider text-purple-300 block">
-                    Select UPI QR Option
+                    Select QR Option
                   </span>
                   <div className="grid grid-cols-3 gap-2">
-                    {qrOptions.map((qr) => {
+                    {qrOptions.map((qr, idx) => {
                       const isSelected = qr.id === selectedQrId;
                       return (
                         <button
@@ -448,7 +532,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
                               : 'bg-[#130d22] border-purple-950/80 text-zinc-400 hover:text-white hover:border-purple-800'
                           }`}
                         >
-                          {qr.label}
+                          {formatQrLabel(qr, idx)}
                         </button>
                       );
                     })}
@@ -471,7 +555,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
                         className="w-48 h-48 sm:w-52 sm:h-52 object-contain"
                       />
                       <div className="text-[10px] text-zinc-700 font-semibold font-mono text-center mt-1">
-                        {activeQrLabel} · Scan with any UPI App
+                        {activeQrLabel} · Scan with GPay, PhonePe, Paytm, BHIM or any UPI App
                       </div>
                     </div>
                   )}
@@ -569,18 +653,18 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
                     {verifyingUtr ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>Matching UTR in Email...</span>
+                        <span>Verifying UTR...</span>
                       </>
                     ) : (
                       <>
                         <Check className="w-4 h-4" />
-                        <span>Verify UTR & Get Telegram Link</span>
+                        <span>Verify UTR &amp; Get Telegram Link</span>
                       </>
                     )}
                   </button>
 
                   <p className="text-[10px] text-zinc-400 leading-relaxed">
-                    Payment ke baad 12-digit UTR daalne par email alert se check karke instant link milega. Ek UTR sirf ek baar use ho sakta hai.
+                    Payment ke baad 12-digit UTR enter karke turant Telegram channel link paayein. Ek UTR sirf ek baar use ho sakta hai.
                   </p>
                 </form>
 
