@@ -22,10 +22,12 @@ import {
 import QRCode from 'qrcode';
 import { Movie, UpiPaymentOrder, UserOrderRecord, UpiQrOption } from '../types';
 import { api } from '../services/api';
+import { AppLanguage, TRANSLATIONS } from '../i18n/translations';
 
 interface PurchaseModalProps {
   movie: Movie | null;
   onClose: () => void;
+  language?: AppLanguage;
 }
 
 const RECOVERY_STORAGE_KEY = 'flixvault_my_orders';
@@ -44,11 +46,10 @@ function formatQrLabel(qr: UpiQrOption, idx: number): string {
   return raw;
 }
 
-function cleanUserText(msg?: string): string {
+function cleanUserText(msg: string | undefined, fallbackMsg: string): string {
   const text = String(msg || '').trim();
-  if (!text) return 'UTR match nahi hua. Kripya dubara check karein.';
-  if (/email\s*alert/i.test(text)) {
-    return 'UTR match nahi hua. Payment complete karke sahi 12-digit UTR dubara enter karein.';
+  if (!text || /email\s*alert/i.test(text)) {
+    return fallbackMsg;
   }
   return text;
 }
@@ -79,7 +80,13 @@ function saveOrderToLocalStorage(order: UpiPaymentOrder) {
   }
 }
 
-export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) => {
+export const PurchaseModal: React.FC<PurchaseModalProps> = ({
+  movie,
+  onClose,
+  language = 'hinglish',
+}) => {
+  const t = TRANSLATIONS[language] || TRANSLATIONS.hinglish;
+
   const [order, setOrder] = useState<UpiPaymentOrder | null>(null);
   const [qrOptions, setQrOptions] = useState<UpiQrOption[]>(DEFAULT_QR_OPTIONS);
   const [selectedQrId, setSelectedQrId] = useState<string>('qr-1');
@@ -224,7 +231,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
       saveOrderToLocalStorage(res.order);
       await renderQrFromOrder(res.order, qrOption);
     } catch (err: any) {
-      setUtrError(cleanUserText(err.message) || 'Could not switch UPI QR option.');
+      setUtrError(cleanUserText(err.message, t.utrNotFoundError));
     } finally {
       setSwitchingQr(false);
     }
@@ -255,10 +262,10 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      setQrHint('✅ QR code download ho gaya! Ab UPI app se gallery mein jaake scan karo.');
+      setQrHint(t.qrDownloadedHint);
       setTimeout(() => setQrHint(null), 5000);
     } catch {
-      setQrHint('QR download nahi ho paya. Screenshot lekar bhi use kar sakte hain.');
+      setQrHint(t.qrDownloadErrorHint);
       setTimeout(() => setQrHint(null), 5000);
     }
   };
@@ -272,7 +279,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
     setUtrSuccessMsg(null);
 
     if (!/^\d{12}$/.test(cleanedUtr)) {
-      setUtrError('Kripya sahi 12-digit UPI UTR number enter karein.');
+      setUtrError(t.invalidUtrError);
       return;
     }
 
@@ -289,12 +296,12 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
         };
         setOrder(verifiedOrder);
         saveOrderToLocalStorage(verifiedOrder);
-        setUtrSuccessMsg(cleanUserText(response.message) || 'Payment verify ho gaya! Aapka link taiyar hai.');
+        setUtrSuccessMsg(cleanUserText(response.message, t.verifiedSuccessMsg));
       } else {
-        setUtrError(cleanUserText(response.message));
+        setUtrError(cleanUserText(response.message, t.utrNotFoundError));
       }
     } catch (err: any) {
-      setUtrError(cleanUserText(err.message));
+      setUtrError(cleanUserText(err.message, t.utrNotFoundError));
     } finally {
       setVerifyingUtr(false);
     }
@@ -325,10 +332,10 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
           </div>
           <div>
             <span className="text-[10px] uppercase font-mono tracking-wider text-purple-400 font-semibold block">
-              Fixed UPI + UTR Checkout
+              {t.checkoutBadge}
             </span>
             <h2 className="text-lg sm:text-xl font-bold text-white font-['Outfit']">
-              {order?.status === 'verified' ? 'Purchase Complete' : 'Pay & Verify UTR'}
+              {order?.status === 'verified' ? t.purchaseComplete : t.payAndVerify}
             </h2>
           </div>
         </div>
@@ -341,7 +348,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
             className="flex-1 min-w-[140px] py-2 px-3 rounded-xl bg-[#160f29] hover:bg-purple-950/70 border border-purple-800/50 text-purple-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
           >
             <HelpCircle className="w-3.5 h-3.5 text-purple-400" />
-            <span>Buy Kaise Karein?</span>
+            <span>{t.howToBuy}</span>
             {showHowToBuy ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
           </button>
 
@@ -352,17 +359,17 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
             className="py-2 px-3 rounded-xl bg-emerald-950/50 hover:bg-emerald-900/60 border border-emerald-700/50 text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
           >
             <LifeBuoy className="w-3.5 h-3.5" />
-            <span>Support Team</span>
+            <span>{t.supportTeam}</span>
           </a>
         </div>
 
-        {/* Visual Infographic Guide: Buy Kaise Karein */}
+        {/* Visual Infographic Guide */}
         {showHowToBuy && (
           <div className="mb-4 rounded-2xl overflow-hidden bg-gradient-to-b from-[#1a1033] via-[#120b24] to-[#0b0716] border border-purple-600/50 shadow-xl">
             {guideImageUrl ? (
               <img
                 src={guideImageUrl}
-                alt="Buy Kaise Karein Guide"
+                alt={t.howToBuy}
                 className="w-full h-auto object-contain"
               />
             ) : (
@@ -373,7 +380,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
                     FlixVault Quick Guide
                   </span>
                   <h3 className="text-sm sm:text-base font-extrabold text-white font-['Outfit']">
-                    Movie Access Kaise Milega?
+                    {t.guideTitle}
                   </h3>
                 </div>
 
@@ -384,10 +391,10 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
                     </span>
                     <Smartphone className="w-4 h-4 text-purple-300" />
                     <div className="text-[11px] font-bold text-white leading-tight">
-                      QR Scan &amp; Pay
+                      {t.step1Title}
                     </div>
                     <p className="text-[9.5px] text-zinc-400 leading-snug">
-                      Kisi bhi UPI app se fixed amount pay karein
+                      {t.step1Desc}
                     </p>
                   </div>
 
@@ -397,10 +404,10 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
                     </span>
                     <ClipboardCheck className="w-4 h-4 text-amber-300" />
                     <div className="text-[11px] font-bold text-white leading-tight">
-                      UTR Copy Karein
+                      {t.step2Title}
                     </div>
                     <p className="text-[9.5px] text-zinc-400 leading-snug">
-                      Payment receipt se 12-digit UTR lein
+                      {t.step2Desc}
                     </p>
                   </div>
 
@@ -410,17 +417,17 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
                     </span>
                     <Send className="w-4 h-4 text-emerald-300" />
                     <div className="text-[11px] font-bold text-white leading-tight">
-                      Join Channel
+                      {t.step3Title}
                     </div>
                     <p className="text-[9.5px] text-zinc-400 leading-snug">
-                      UTR verify karke turant link paayein
+                      {t.step3Desc}
                     </p>
                   </div>
                 </div>
 
                 <div className="px-3 py-2 rounded-xl bg-emerald-950/40 border border-emerald-700/40 flex items-center justify-between text-[10.5px]">
-                  <span className="text-emerald-200 font-semibold">✓ Instant One-Time Link</span>
-                  <span className="text-zinc-400">1 UTR = 1 Order</span>
+                  <span className="text-emerald-200 font-semibold">{t.instantLinkBadge}</span>
+                  <span className="text-zinc-400">{t.oneTimeRuleBadge}</span>
                 </div>
               </div>
             )}
@@ -461,7 +468,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
               <div className="p-4 rounded-xl bg-gradient-to-br from-emerald-950/60 to-purple-950/40 border-2 border-emerald-600/70 space-y-3">
                 <div className="flex items-center gap-2 text-emerald-300 font-bold text-base">
                   <Check className="w-5 h-5" />
-                  <span>Payment Verified!</span>
+                  <span>{t.purchaseComplete}</span>
                 </div>
 
                 {utrSuccessMsg && (
@@ -471,8 +478,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
                 )}
 
                 <p className="text-xs text-emerald-200/90 leading-relaxed">
-                  Thank you! Your payment of <strong className="text-white">₹{Number(order.payableAmount).toFixed(2)}</strong> has been verified.
-                  Click below to join your exclusive Telegram channel.
+                  ₹<strong className="text-white">{Number(order.payableAmount).toFixed(2)}</strong> — {t.verifiedSuccessMsg}
                 </p>
 
                 <a
@@ -482,17 +488,17 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
                   className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-500 hover:to-emerald-600 text-white font-bold text-sm shadow-lg shadow-emerald-950 transition-all flex items-center justify-center gap-2"
                 >
                   <Send className="w-4 h-4" />
-                  <span>Join Telegram VIP Channel</span>
+                  <span>{t.joinTelegramChannel}</span>
                   <ExternalLink className="w-4 h-4" />
                 </a>
 
                 <p className="text-[10px] text-emerald-300/70 text-center">
-                  ⚠️ One-time link — Do not share. Expires after first use.
+                  {t.oneTimeLinkWarning}
                 </p>
               </div>
             )}
 
-            {/* PENDING / AWAITING MANUAL UTR STATE */}
+            {/* PENDING / AWAITING UTR STATE */}
             {order.status !== 'verified' && (
               <>
                 <div className="p-3 rounded-xl bg-[#130d22] border border-purple-950/60 flex items-center justify-between text-xs">
@@ -507,16 +513,19 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
                   <div className="text-right shrink-0">
                     <span className="text-[10px] text-zinc-500 block uppercase font-mono">Status</span>
                     <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-amber-950/60 border border-amber-800/50 text-amber-300 font-semibold">
-                      {order.status === 'expired' ? 'Expired' : 'Enter UTR'}
+                      {order.status === 'expired' ? t.statusExpired : t.statusEnterUtr}
                     </span>
                   </div>
                 </div>
 
                 {/* Neutral QR Option Selector */}
                 <div className="space-y-1.5">
-                  <span className="text-[11px] font-mono uppercase tracking-wider text-purple-300 block">
-                    Select QR Option
-                  </span>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-mono uppercase tracking-wider text-purple-300">
+                      {t.selectQrOption}
+                    </span>
+                    <span className="text-[10px] text-purple-300/80">{t.anyUpiHint}</span>
+                  </div>
                   <div className="grid grid-cols-3 gap-2">
                     {qrOptions.map((qr, idx) => {
                       const isSelected = qr.id === selectedQrId;
@@ -555,14 +564,14 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
                         className="w-48 h-48 sm:w-52 sm:h-52 object-contain"
                       />
                       <div className="text-[10px] text-zinc-700 font-semibold font-mono text-center mt-1">
-                        {activeQrLabel} · Scan with GPay, PhonePe, Paytm, BHIM or any UPI App
+                        {activeQrLabel} · {t.scanWithAnyUpi}
                       </div>
                     </div>
                   )}
 
                   <div className="space-y-0.5 mb-2">
                     <span className="text-[11px] text-zinc-400 block font-medium">
-                      Fixed Amount to Pay
+                      {t.fixedAmountToPay}
                     </span>
                     <div className="flex items-center justify-center gap-2">
                       <span className="text-3xl sm:text-4xl font-extrabold text-white font-['Outfit'] tabular-nums tracking-tight">
@@ -579,7 +588,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
                   </div>
 
                   <div className="flex items-center gap-2 p-2 rounded-lg bg-[#0e0919] border border-purple-950/70 text-xs text-zinc-300 mb-3">
-                    <span className="text-zinc-500 font-mono text-[11px]">UPI VPA:</span>
+                    <span className="text-zinc-500 font-mono text-[11px]">{t.upiVpaLabel}</span>
                     <span className="font-mono text-purple-300 font-semibold">{order.upiVpa}</span>
                     <button
                       type="button"
@@ -597,7 +606,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
                       className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-gradient-to-r from-purple-600 to-violet-700 hover:from-purple-500 hover:to-violet-600 text-white font-bold text-xs sm:text-sm shadow-md shadow-purple-950 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98]"
                     >
                       <Download className="w-4 h-4" />
-                      <span>Download {activeQrLabel}</span>
+                      <span>{t.downloadQr}</span>
                     </button>
                   </div>
 
@@ -619,9 +628,9 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
                       className="text-xs font-bold text-white flex items-center gap-1.5"
                     >
                       <KeyRound className="w-4 h-4 text-purple-400" />
-                      <span>Enter 12-Digit UPI UTR Number</span>
+                      <span>{t.enterUtrLabel}</span>
                     </label>
-                    <span className="text-[10px] font-mono text-purple-300">One-Time Use</span>
+                    <span className="text-[10px] font-mono text-purple-300">{t.oneTimeUse}</span>
                   </div>
 
                   <input
@@ -634,7 +643,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
                       setUtrInput(e.target.value.replace(/\D/g, ''));
                       if (utrError) setUtrError(null);
                     }}
-                    placeholder="e.g. 412345678901"
+                    placeholder={t.utrPlaceholder}
                     className="w-full px-3.5 py-2.5 rounded-xl bg-[#0b0714] border border-purple-900/80 focus:border-purple-400 focus:outline-none text-white font-mono text-sm tracking-wider"
                   />
 
@@ -653,18 +662,18 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
                     {verifyingUtr ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>Verifying UTR...</span>
+                        <span>{t.verifyingUtr}</span>
                       </>
                     ) : (
                       <>
                         <Check className="w-4 h-4" />
-                        <span>Verify UTR &amp; Get Telegram Link</span>
+                        <span>{t.verifyAndGetLink}</span>
                       </>
                     )}
                   </button>
 
                   <p className="text-[10px] text-zinc-400 leading-relaxed">
-                    Payment ke baad 12-digit UTR enter karke turant Telegram channel link paayein. Ek UTR sirf ek baar use ho sakta hai.
+                    {t.utrFooterNote}
                   </p>
                 </form>
 
@@ -696,7 +705,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({ movie, onClose }) 
             {order.status === 'verified' && !order.telegramInviteLink && (
               <div className="p-4 rounded-xl bg-purple-950/40 border border-purple-800/60 text-center space-y-2">
                 <Check className="w-8 h-8 text-emerald-400 mx-auto" />
-                <p className="text-sm font-semibold text-white">Payment Verified!</p>
+                <p className="text-sm font-semibold text-white">{t.purchaseComplete}</p>
                 <p className="text-xs text-zinc-400">
                   Your Telegram link is being generated. Please wait a moment or refresh the page.
                 </p>
