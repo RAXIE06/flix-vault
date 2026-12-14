@@ -148,6 +148,8 @@ const OrderSchema = new mongoose.Schema({
   matchedAmountRupees: Number,
   userUtr: String,
   utrSubmittedAt: Date,
+  utrFlag: { type: String, enum: ['none', 'duplicate', 'suspicious'], default: 'none' },
+  utrFlagReason: String,
   upiVpa: String,
   payeeName: String,
   qrString: String,
@@ -171,7 +173,7 @@ function getBucket() {
 }
 
 // ============================================================
-// HELPERS
+// HELPERS & UTR RISK / DUPLICATE DETECTION
 // ============================================================
 function extractFixedPrice(movie: any): number {
   if (movie?.priceSample) {
@@ -197,6 +199,85 @@ function maskUtrCode(utr?: string): string | undefined {
   if (clean.length <= 4) return '****';
   if (clean.length <= 8) return `${clean.slice(0, 2)}****${clean.slice(-2)}`;
   return `${clean.slice(0, 4)}****${clean.slice(-4)}`;
+}
+
+function isSuspiciousUtrPattern(utr: string): string | null {
+  const clean = normalizeUtr(utr);
+  if (!clean) return null;
+
+  if (!/^\d{12}$/.test(clean)) {
+    return 'UTR is not a standard 12-digit numeric code';
+  }
+
+  // All identical digits (e.g. 000000000000, 111111111111)
+  if (/^(\d)\1{11}$/.test(clean)) {
+    return 'Repeated single-digit pattern detected';
+  }
+
+  // Strictly ascending or descending digits
+  const isAscending = '012345678901'.includes(clean) || clean.split('').every((ch, idx, arr) =>
+    idx === 0 || (Number(ch) - Number(arr[idx - 1]) + 10) % 10 === 1
+  );
+  const isDescending = '987654321098'.includes(clean) || clean.split('').every((ch, idx, arr) =>
+    idx === 0 || (Number(arr[idx - 1]) - Number(ch) + 10) % 10 === 1
+  );
+  if (isAscending || isDescending) {
+    return 'Sequential numeric UTR pattern detected';
+  }
+
+  // Low digit diversity (e.g. only 1 or 2 distinct digits across 12 digits)
+  const uniqueDigits = new Set(clean.split(''));
+  if (uniqueDigits.size <= 2) {
+    return 'Low digit variety suspicious UTR pattern';
+  }
+
+  return null;
+}
+
+async function computeUtrFlagForOrder(order: any) {
+  const utr = normalizeUtr(order?.matchedUtr || order?.userUtr);
+  if (!utr) {
+    return {
+      utrFlag: 'none' as const,
+      utrFlagReason: '',
+      utrOccurrenceCount: 0,
+    };
+  }
+
+  const otherMatches = await OrderModel.find({
+    orderId: { $ne: order.orderId },
+    $or: [{ matchedUtr: utr }, { userUtr: utr }],
+  })
+    .select('orderId status')
+    .lean();
+
+  const occurrenceCount = otherMatches.length + 1;
+  const verifiedConflict = otherMatches.some((o: any) => o.status === 'verified');
+
+  if (verifiedConflict || otherMatches.length > 0) {
+    return {
+      utrFlag: 'duplicate' as const,
+      utrFlagReason: verifiedConflict
+        ? `Already used on a verified order (${occurrenceCount} orders share this UTR)`
+        : `Submitted across ${occurrenceCount} orders`,
+      utrOccurrenceCount: occurrenceCount,
+    };
+  }
+
+  const suspiciousReason = isSuspiciousUtrPattern(utr);
+  if (suspiciousReason) {
+    return {
+      utrFlag: 'suspicious' as const,
+      utrFlagReason: suspiciousReason,
+      utrOccurrenceCount: occurrenceCount,
+    };
+  }
+
+  return {
+    utrFlag: 'none' as const,
+    utrFlagReason: '',
+    utrOccurrenceCount: occurrenceCount,
+  };
 }
 
 // ============================================================
@@ -526,18 +607,25 @@ async function testGmailImapConnection() {
   }
 }
 
-// Manual-UTR verification helper: verifies a single 12-digit UTR against alerts + blocks duplicates
+// Manual-UTR verification helper: verifies a single 12-digit UTR against alerts + blocks duplicates + flags risk
 async function verifySingleOrderByUtr(order: any, utr: string) {
   await connectDB();
 
   const cleanUtr = normalizeUtr(utr);
   if (!/^\d{12}$/.test(cleanUtr)) {
+    order.userUtr = cleanUtr;
+    order.utrSubmittedAt = new Date();
+    order.utrFlag = 'suspicious';
+    order.utrFlagReason = 'Invalid UTR format (must be 12 digits)';
+    await order.save();
+
     return {
       status: 400,
       body: {
         success: false,
         verified: false,
         code: 'INVALID_UTR',
+        utrFlag: 'suspicious',
         message: 'Kripya sahi 12-digit UPI UTR number enter karein.',
       },
     };
@@ -551,16 +639,25 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
   }).lean();
 
   if (existingOrderWithUtr) {
+    order.userUtr = cleanUtr;
+    order.utrSubmittedAt = new Date();
+    order.utrFlag = 'duplicate';
+    order.utrFlagReason = `Duplicate UTR already verified on order ${(existingOrderWithUtr as any).orderId}`;
+    await order.save();
+
     return {
       status: 409,
       body: {
         success: false,
         verified: false,
         code: 'DUPLICATE_UTR',
+        utrFlag: 'duplicate',
         message: 'Yeh UTR pehle hi kisi order mein use ho chuka hai. Ek UTR se sirf ek baar link ban sakta hai.',
       },
     };
   }
+
+  const suspiciousPattern = isSuspiciousUtrPattern(cleanUtr);
 
   if (order.status === 'verified') {
     let inviteLink = order.telegramInviteLink;
@@ -626,8 +723,23 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
   }
 
   if (!matchedEmail || !matchedParsed) {
+    const repeatAttempts = await OrderModel.countDocuments({
+      orderId: { $ne: order.orderId },
+      $or: [{ userUtr: cleanUtr }, { matchedUtr: cleanUtr }],
+    });
+
     order.userUtr = cleanUtr;
     order.utrSubmittedAt = new Date();
+    if (repeatAttempts > 0) {
+      order.utrFlag = 'duplicate';
+      order.utrFlagReason = `UTR submitted across ${repeatAttempts + 1} orders without verification`;
+    } else if (suspiciousPattern) {
+      order.utrFlag = 'suspicious';
+      order.utrFlagReason = suspiciousPattern;
+    } else {
+      order.utrFlag = 'none';
+      order.utrFlagReason = '';
+    }
     await order.save();
 
     return {
@@ -636,6 +748,7 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
         success: false,
         verified: false,
         code: 'UTR_NOT_FOUND',
+        utrFlag: order.utrFlag,
         message: `UTR ${maskUtrCode(cleanUtr)} (₹${expectedAmount}) match nahi hua. Payment complete karke sahi 12-digit UTR dubara enter karein.`,
       },
     };
@@ -656,6 +769,8 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
   order.maskedUtr = maskUtrCode(cleanUtr);
   order.utrSubmittedAt = now;
   order.verifiedAt = now;
+  order.utrFlag = suspiciousPattern ? 'suspicious' : 'none';
+  order.utrFlagReason = suspiciousPattern || '';
   order.matchedAmountRupees = matchedParsed.amount ?? expectedAmount;
   order.matchedAmountPaise = Math.round((matchedParsed.amount ?? expectedAmount) * 100);
   if (matchedParsed.fampayTxnId) {
@@ -941,6 +1056,8 @@ app.post('/api/orders/create', async (req, res) => {
       status: 'pending',
       selectedQrId: chosenQr.id || 'qr-1',
       expiresAt,
+      utrFlag: 'none',
+      utrFlagReason: '',
       upiVpa: cleanVpa,
       payeeName: cleanPayeeName,
       qrString: upiString,
@@ -1401,14 +1518,20 @@ app.get('/api/admin/orders', requireAdmin, async (_req, res) => {
     const orders = await OrderModel.find({}).sort({ createdAt: -1 }).limit(50).lean();
 
     const now = new Date();
-    const sanitized = orders.map((o: any) => {
-      if (o.status === 'pending' && o.expiresAt && new Date(o.expiresAt) < now) {
-        o.status = 'expired';
-      }
-      o.upiPaymentUri = o.upiPaymentUri || o.qrString;
-      o.upiPayeeName = o.upiPayeeName || o.payeeName;
-      return o;
-    });
+    const sanitized = await Promise.all(
+      orders.map(async (o: any) => {
+        if (o.status === 'pending' && o.expiresAt && new Date(o.expiresAt) < now) {
+          o.status = 'expired';
+        }
+        o.upiPaymentUri = o.upiPaymentUri || o.qrString;
+        o.upiPayeeName = o.upiPayeeName || o.payeeName;
+        const flagInfo = await computeUtrFlagForOrder(o);
+        o.utrFlag = o.utrFlag && o.utrFlag !== 'none' ? o.utrFlag : flagInfo.utrFlag;
+        o.utrFlagReason = o.utrFlagReason || flagInfo.utrFlagReason;
+        o.utrOccurrenceCount = flagInfo.utrOccurrenceCount;
+        return o;
+      })
+    );
 
     res.json({ orders: sanitized, count: sanitized.length });
   } catch (err: any) {
@@ -1440,6 +1563,8 @@ app.post('/api/admin/orders/:orderId/verify-manual', requireAdmin, async (req, r
     order.verificationReason = 'Manually verified by admin';
     order.matchedUtr = cleanUtr;
     order.maskedUtr = maskUtrCode(cleanUtr) || 'MANU****DMIN';
+    order.utrFlag = cleanUtr !== 'MANUAL-ADMIN' && isSuspiciousUtrPattern(cleanUtr) ? 'suspicious' : 'none';
+    order.utrFlagReason = order.utrFlag === 'suspicious' ? (isSuspiciousUtrPattern(cleanUtr) || '') : '';
 
     if (!order.telegramInviteLink) {
       const movie = await MovieModel.findOne({ id: order.movieId }).lean();
