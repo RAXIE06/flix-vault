@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   X,
   QrCode,
@@ -18,6 +18,7 @@ import {
   Smartphone,
   ClipboardCheck,
   Sparkles,
+  Timer,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { Movie, UpiPaymentOrder, UserOrderRecord, UpiQrOption } from '../types';
@@ -31,6 +32,7 @@ interface PurchaseModalProps {
 }
 
 const RECOVERY_STORAGE_KEY = 'flixvault_my_orders';
+const PAYMENT_TIMER_SECONDS = 10 * 60;
 
 const DEFAULT_QR_OPTIONS: UpiQrOption[] = [
   { id: 'qr-1', label: 'Payment QR 1', upiVpa: '', payeeName: 'FlixVault Cinema', enabled: true },
@@ -52,6 +54,13 @@ function cleanUserText(msg: string | undefined, fallbackMsg: string): string {
     return fallbackMsg;
   }
   return text;
+}
+
+function formatCountdown(seconds: number): string {
+  const safe = Math.max(0, seconds);
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
 function saveOrderToLocalStorage(order: UpiPaymentOrder) {
@@ -97,10 +106,12 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [copiedVpa, setCopiedVpa] = useState(false);
   const [copiedAmount, setCopiedAmount] = useState(false);
+  const [copiedSupportMsg, setCopiedSupportMsg] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [showHowToBuy, setShowHowToBuy] = useState(false);
   const [qrHint, setQrHint] = useState<string | null>(null);
 
+  const [secondsLeft, setSecondsLeft] = useState<number>(PAYMENT_TIMER_SECONDS);
   const [utrInput, setUtrInput] = useState('');
   const [verifyingUtr, setVerifyingUtr] = useState(false);
   const [utrError, setUtrError] = useState<string | null>(null);
@@ -132,6 +143,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
         setUtrInput('');
         setUtrError(null);
         setUtrSuccessMsg(null);
+        setSecondsLeft(PAYMENT_TIMER_SECONDS);
         return;
       }
 
@@ -140,6 +152,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
       setUtrInput('');
       setUtrError(null);
       setUtrSuccessMsg(null);
+      setSecondsLeft(PAYMENT_TIMER_SECONDS);
 
       try {
         let initialQrId: string | undefined;
@@ -205,6 +218,18 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
   }, [movie]);
 
   useEffect(() => {
+    if (!order || order.status === 'verified' || order.status === 'expired' || loading) {
+      return;
+    }
+
+    const interval = setInterval(() => {
+      setSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [order, loading]);
+
+  useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -212,13 +237,27 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [movie, onClose]);
 
+  const supportPrefilledMessage = useMemo(() => {
+    if (!order) return '';
+    return [
+      `Hello Support (@Owner_helpbot),`,
+      `Order ID: ${order.orderId}`,
+      `Movie: ${order.movieTitle}`,
+      `Amount: ₹${Number(order.payableAmount || 0).toFixed(2)}`,
+      `UTR: ${utrInput.trim() || 'Not entered yet'}`,
+    ].join('\n');
+  }, [order, utrInput]);
+
   if (!movie) return null;
+
+  const isTimerExpired = order?.status === 'expired' || secondsLeft <= 0;
 
   const handleSelectQrOption = async (qrOption: UpiQrOption) => {
     if (!movie || switchingQr || order?.status === 'verified') return;
     setSelectedQrId(qrOption.id);
     setQrHint(null);
     setUtrError(null);
+    setSecondsLeft(PAYMENT_TIMER_SECONDS);
 
     if (qrOption.qrImageUrl) {
       setQrDataUrl(qrOption.qrImageUrl);
@@ -251,6 +290,13 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
       setCopiedAmount(true);
       setTimeout(() => setCopiedAmount(false), 2000);
     }
+  };
+
+  const handleCopySupportMessage = () => {
+    if (!supportPrefilledMessage) return;
+    navigator.clipboard.writeText(supportPrefilledMessage);
+    setCopiedSupportMsg(true);
+    setTimeout(() => setCopiedSupportMsg(false), 2500);
   };
 
   const handleDownloadQr = () => {
@@ -501,8 +547,8 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
             {/* PENDING / AWAITING UTR STATE */}
             {order.status !== 'verified' && (
               <>
-                <div className="p-3 rounded-xl bg-[#130d22] border border-purple-950/60 flex items-center justify-between text-xs">
-                  <div className="min-w-0 pr-2">
+                <div className="p-3 rounded-xl bg-[#130d22] border border-purple-950/60 flex items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0 pr-1">
                     <div className="font-bold text-white truncate font-['Outfit'] text-sm">
                       {order.movieTitle}
                     </div>
@@ -510,11 +556,24 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                       Order ID: <span className="text-purple-300 font-semibold">{order.orderId}</span>
                     </div>
                   </div>
-                  <div className="text-right shrink-0">
-                    <span className="text-[10px] text-zinc-500 block uppercase font-mono">Status</span>
-                    <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-amber-950/60 border border-amber-800/50 text-amber-300 font-semibold">
-                      {order.status === 'expired' ? t.statusExpired : t.statusEnterUtr}
-                    </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div
+                      className={`px-2.5 py-1 rounded-lg border font-mono text-[11px] font-bold flex items-center gap-1 ${
+                        isTimerExpired
+                          ? 'bg-rose-950/70 border-rose-800/60 text-rose-300'
+                          : 'bg-purple-950/70 border-purple-700/60 text-purple-200'
+                      }`}
+                      title="QR payment window timer"
+                    >
+                      <Timer className="w-3.5 h-3.5" />
+                      <span>{formatCountdown(secondsLeft)}</span>
+                    </div>
+                    <div className="text-right">
+                      <span className="text-[10px] text-zinc-500 block uppercase font-mono">Status</span>
+                      <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-amber-950/60 border border-amber-800/50 text-amber-300 font-semibold">
+                        {isTimerExpired ? t.statusExpired : t.statusEnterUtr}
+                      </span>
+                    </div>
                   </div>
                 </div>
 
@@ -656,7 +715,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
 
                   <button
                     type="submit"
-                    disabled={verifyingUtr || order.status === 'expired'}
+                    disabled={verifyingUtr}
                     className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-500 hover:to-teal-600 disabled:opacity-50 text-white font-bold text-xs sm:text-sm shadow-lg shadow-emerald-950/60 transition-all flex items-center justify-center gap-2 cursor-pointer"
                   >
                     {verifyingUtr ? (
@@ -671,6 +730,35 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                       </>
                     )}
                   </button>
+
+                  {/* Pre-filled Support Message Helper */}
+                  <div className="p-2.5 rounded-xl bg-[#0c0817] border border-purple-950/70 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-400">
+                        Pre-filled Support Message
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleCopySupportMessage}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-600/25 hover:bg-purple-600/40 text-purple-200 border border-purple-500/40 text-[10px] font-semibold cursor-pointer transition-colors"
+                      >
+                        {copiedSupportMsg ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-400" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Copy Details</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <pre className="text-[10px] font-mono text-zinc-300 whitespace-pre-wrap leading-relaxed bg-black/40 p-2 rounded-lg border border-purple-950/50">
+                      {supportPrefilledMessage}
+                    </pre>
+                  </div>
 
                   <p className="text-[10px] text-zinc-400 leading-relaxed">
                     {t.utrFooterNote}
