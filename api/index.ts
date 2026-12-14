@@ -526,7 +526,7 @@ async function testGmailImapConnection() {
   }
 }
 
-// Manual-UTR verification helper: verifies a single 12-digit UTR against Gmail alerts + blocks duplicates
+// Manual-UTR verification helper: verifies a single 12-digit UTR against alerts + blocks duplicates
 async function verifySingleOrderByUtr(order: any, utr: string) {
   await connectDB();
 
@@ -580,7 +580,7 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
       body: {
         success: true,
         verified: true,
-        message: 'Order already verified!',
+        message: 'Payment verify ho gaya! Aapka Telegram channel link taiyar hai.',
         telegramInviteLink: inviteLink,
         maskedUtr: order.maskedUtr || maskUtrCode(cleanUtr),
         order: order.toObject ? order.toObject() : order,
@@ -595,7 +595,7 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
         success: false,
         verified: false,
         code: 'IMAP_ERROR',
-        message: 'Gmail verification mailbox configured nahi hai. Admin settings check karein.',
+        message: 'Verification system abhi busy hai. Thodi der baad dubara try karein ya Support Team se contact karein.',
       },
     };
   }
@@ -636,7 +636,7 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
         success: false,
         verified: false,
         code: 'UTR_NOT_FOUND',
-        message: `UTR ${maskUtrCode(cleanUtr)} (₹${expectedAmount}) email alert mein match nahi hua. Payment complete karke dubara try karein.`,
+        message: `UTR ${maskUtrCode(cleanUtr)} (₹${expectedAmount}) match nahi hua. Payment complete karke sahi 12-digit UTR dubara enter karein.`,
       },
     };
   }
@@ -661,7 +661,7 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
   if (matchedParsed.fampayTxnId) {
     order.fampayTxnId = matchedParsed.fampayTxnId;
   }
-  order.verificationReason = `Verified via manual UTR ${maskUtrCode(cleanUtr)} matching ${detectProvider(matchedEmail.from)} email.`;
+  order.verificationReason = `Verified via manual UTR ${maskUtrCode(cleanUtr)} matching ${detectProvider(matchedEmail.from)} alert.`;
   if (inviteLink) {
     order.telegramInviteLink = inviteLink;
     order.telegramInviteGeneratedAt = now;
@@ -674,7 +674,7 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
     body: {
       success: true,
       verified: true,
-      message: 'Payment UTR se verify ho gaya! Aapka Telegram link taiyar hai.',
+      message: 'Payment verify ho gaya! Aapka Telegram channel link taiyar hai.',
       telegramInviteLink: order.telegramInviteLink,
       maskedUtr: order.maskedUtr,
       order: order.toObject(),
@@ -702,7 +702,7 @@ async function runPaymentVerificationScan(limit: number = 20) {
         duplicatesRejectedCount: 0,
         details: [],
         durationMs: Date.now() - start,
-        error: 'Gmail not configured',
+        error: 'Verification mailbox not configured',
       };
     }
 
@@ -901,8 +901,8 @@ app.post('/api/orders/create', async (req, res) => {
     const chosenQr =
       (qrId && configuredQrs.find((q: any) => q.id === qrId)) ||
       configuredQrs[0] || {
-        id: qrId || 'slice',
-        label: 'Slice QR',
+        id: qrId || 'qr-1',
+        label: 'Payment QR 1',
         upiVpa: settings?.upiConfig?.upiVpa || process.env.UPI_VPA || 'flixvault@upi',
         payeeName: settings?.upiConfig?.payeeName || 'FlixVault Cinema',
       };
@@ -939,7 +939,7 @@ app.post('/api/orders/create', async (req, res) => {
       payableAmount,
       discountAmount: 0,
       status: 'pending',
-      selectedQrId: chosenQr.id || 'slice',
+      selectedQrId: chosenQr.id || 'qr-1',
       expiresAt,
       upiVpa: cleanVpa,
       payeeName: cleanPayeeName,
@@ -985,7 +985,7 @@ async function handleVerifyUtrRoute(req: any, res: any) {
       success: false,
       verified: false,
       code: 'IMAP_ERROR',
-      message: err.message || 'UTR verification failed',
+      message: 'Verification system abhi busy hai. Thodi der baad dubara try karein.',
     });
   }
 }
@@ -1676,7 +1676,7 @@ app.get('/api/admin/gmail/status', requireAdmin, (_req, res) => {
     port: config.port,
     verifiedSender: config.verifiedSender,
     verifiedSenders: config.verifiedSenders,
-    message: isGmailConfigured() ? 'Gmail IMAP configured.' : 'Set GMAIL_USER and GMAIL_APP_PASSWORD.',
+    message: isGmailConfigured() ? 'Mailbox IMAP configured.' : 'Set GMAIL_USER and GMAIL_APP_PASSWORD.',
   });
 });
 
@@ -1703,7 +1703,7 @@ app.get('/api/admin/gmail/recent-alerts', requireAdmin, async (req, res) => {
         success: false,
         count: 0,
         emails: [],
-        error: 'Gmail not configured',
+        error: 'Mailbox not configured',
       });
     }
 
