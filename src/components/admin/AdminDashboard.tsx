@@ -22,6 +22,9 @@ import {
   BarChart3,
   Megaphone,
   Save,
+  Copy,
+  Check,
+  Flag,
 } from 'lucide-react';
 import {
   Movie,
@@ -97,6 +100,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [upiPayeeDraft, setUpiPayeeDraft] = useState('');
   const [qrDrafts, setQrDrafts] = useState<UpiQrOption[]>(DEFAULT_QR_DRAFTS);
   const [loadingOrders, setLoadingOrders] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const [announcementDraft, setAnnouncementDraft] = useState(currentAnnouncement || '');
   const [announcementEnabledDraft, setAnnouncementEnabledDraft] = useState(true);
@@ -126,6 +130,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       }
     })();
   }, []);
+
+  const handleCopyText = (key: string, value?: string) => {
+    if (!value) return;
+    navigator.clipboard.writeText(value);
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
+  };
 
   const handleSaveAnnouncement = async () => {
     setAnnouncementSaving(true);
@@ -839,7 +850,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     Pay-Per-Movie UPI Orders ({upiOrders.length})
                   </h3>
                   <p className="text-xs text-zinc-400 mt-0.5">
-                    Verified via submitted 12-digit UTR with one-time use check.
+                    Verified via submitted 12-digit UTR with one-time use &amp; risk flag check.
                   </p>
                 </div>
 
@@ -884,26 +895,72 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               ) : (
                 <div className="divide-y divide-purple-950/40 border border-purple-950/50 rounded-xl overflow-hidden bg-[#120d20]">
-                  {upiOrders.map((order) => {
+                  {upiOrders.map((order: any) => {
                     const isVerified = order.status === 'verified';
                     const isNeedsReview = order.status === 'needs_review';
                     const isExpired = order.status === 'expired';
                     const isPending = order.status === 'pending';
 
+                    const fullUtrValue = order.userUtr || order.matchedUtr || '';
+                    const displayUtrValue = fullUtrValue || order.maskedUtr || '';
+                    const utrFlag: 'none' | 'duplicate' | 'suspicious' = order.utrFlag || 'none';
+
+                    const orderCopyKey = `order-${order.orderId}`;
+                    const utrCopyKey = `utr-${order.orderId}`;
+
                     return (
                       <div key={order.orderId} className="p-3.5 sm:p-4 flex flex-col gap-2.5 text-xs hover:bg-purple-950/10">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                          <div className="space-y-0.5">
-                            <div className="font-semibold text-white flex items-center gap-2">
+                          <div className="space-y-1">
+                            <div className="font-semibold text-white flex flex-wrap items-center gap-2">
                               <span>{order.movieTitle}</span>
                               <span className="font-mono text-purple-300 font-bold">
                                 ₹{Number(order.payableAmount || 0).toFixed(2)}
                               </span>
+                              {utrFlag === 'duplicate' && (
+                                <span
+                                  className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold uppercase bg-rose-950/90 border border-rose-700/70 text-rose-300 flex items-center gap-1"
+                                  title={order.utrFlagReason || 'Duplicate UTR'}
+                                >
+                                  <Flag className="w-3 h-3" /> Duplicate UTR
+                                </span>
+                              )}
+                              {utrFlag === 'suspicious' && (
+                                <span
+                                  className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold uppercase bg-amber-950/90 border border-amber-700/70 text-amber-300 flex items-center gap-1"
+                                  title={order.utrFlagReason || 'Suspicious UTR'}
+                                >
+                                  <AlertTriangle className="w-3 h-3" /> Suspicious UTR
+                                </span>
+                              )}
                             </div>
-                            <div className="text-[11px] text-zinc-400 font-mono">
-                              Order: <strong className="text-zinc-200">{order.orderId}</strong> · {new Date(order.createdAt).toLocaleTimeString()}
+
+                            <div className="text-[11px] text-zinc-400 font-mono flex flex-wrap items-center gap-2">
+                              <span>
+                                Order: <strong className="text-zinc-200">{order.orderId}</strong>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyText(orderCopyKey, order.orderId)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-purple-950/70 hover:bg-purple-900/80 border border-purple-800/50 text-purple-200 text-[10px] font-sans font-semibold cursor-pointer transition-colors"
+                                title="Copy Order ID"
+                              >
+                                {copiedKey === orderCopyKey ? (
+                                  <>
+                                    <Check className="w-3 h-3 text-emerald-400" />
+                                    <span>Order Copied</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3" />
+                                    <span>Copy Order ID</span>
+                                  </>
+                                )}
+                              </button>
+                              <span>· {new Date(order.createdAt).toLocaleTimeString()}</span>
                             </div>
                           </div>
+
                           <div className="flex items-center gap-2 self-start sm:self-auto">
                             {isVerified && (
                               <span className="px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold uppercase bg-emerald-950/90 border border-emerald-700/60 text-emerald-300 flex items-center gap-1">
@@ -927,10 +984,55 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             )}
                           </div>
                         </div>
-                        {isVerified && (
-                          <div className="p-2.5 rounded-lg bg-emerald-950/20 border border-emerald-900/30 flex flex-wrap items-center gap-x-4 text-[11px] text-emerald-300/90 font-mono">
-                            <span>UTR: <strong>{order.maskedUtr || '—'}</strong></span>
-                            {order.fampayTxnId && <span>Txn: <strong>{order.fampayTxnId}</strong></span>}
+
+                        {(displayUtrValue || order.fampayTxnId || utrFlag !== 'none') && (
+                          <div
+                            className={`p-2.5 rounded-lg border flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono ${
+                              utrFlag === 'duplicate'
+                                ? 'bg-rose-950/25 border-rose-800/50 text-rose-200'
+                                : utrFlag === 'suspicious'
+                                ? 'bg-amber-950/25 border-amber-800/50 text-amber-200'
+                                : isVerified
+                                ? 'bg-emerald-950/20 border-emerald-900/30 text-emerald-300/90'
+                                : 'bg-[#0b0714] border-purple-950/60 text-zinc-300'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                              <span>
+                                UTR: <strong>{displayUtrValue || '—'}</strong>
+                              </span>
+                              {order.fampayTxnId && (
+                                <span>
+                                  Txn: <strong>{order.fampayTxnId}</strong>
+                                </span>
+                              )}
+                              {order.utrFlagReason && (
+                                <span className="font-sans text-[10px] opacity-90">
+                                  ({order.utrFlagReason})
+                                </span>
+                              )}
+                            </div>
+
+                            {displayUtrValue && (
+                              <button
+                                type="button"
+                                onClick={() => handleCopyText(utrCopyKey, displayUtrValue)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-black/40 hover:bg-black/60 border border-white/15 text-white text-[10px] font-sans font-semibold cursor-pointer transition-colors"
+                                title="Copy UTR"
+                              >
+                                {copiedKey === utrCopyKey ? (
+                                  <>
+                                    <Check className="w-3 h-3 text-emerald-400" />
+                                    <span>UTR Copied</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3" />
+                                    <span>Copy UTR</span>
+                                  </>
+                                )}
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
