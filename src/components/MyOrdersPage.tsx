@@ -22,12 +22,22 @@ interface MyOrdersPageProps {
 
 const STORAGE_KEY = 'flixvault_my_orders';
 
+function getOrderTimestamp(order: UserOrderRecord): number {
+  const created = order.createdAt ? new Date(order.createdAt).getTime() : 0;
+  if (Number.isFinite(created) && created > 0) return created;
+  return Number(order.savedAt || 0);
+}
+
+function sortOrdersNewestFirst(list: UserOrderRecord[]): UserOrderRecord[] {
+  return [...list].sort((a, b) => getOrderTimestamp(b) - getOrderTimestamp(a));
+}
+
 function loadOrdersFromStorage(): UserOrderRecord[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed) ? sortOrdersNewestFirst(parsed) : [];
   } catch {
     return [];
   }
@@ -35,7 +45,7 @@ function loadOrdersFromStorage(): UserOrderRecord[] {
 
 function saveOrdersToStorage(orders: UserOrderRecord[]) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(orders));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(sortOrdersNewestFirst(orders)));
   } catch {
     // Ignore
   }
@@ -96,21 +106,25 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
       if (res.ok) {
         const data = await res.json();
         if (data.success && Array.isArray(data.orders)) {
-          const updated: UserOrderRecord[] = data.orders.map((o: any) => ({
-            orderId: o.orderId,
-            movieId: o.movieId || '',
-            movieTitle: o.movieTitle || 'Movie Order',
-            payableAmount: Number(o.payableAmount || 0),
-            status: o.status || 'pending',
-            telegramInviteLink: o.telegramInviteLink,
-            verifiedAt: o.verifiedAt,
-            createdAt: o.createdAt || new Date().toISOString(),
-            savedAt: Date.now(),
-          }));
+          const localMap = new Map(localOrders.map((item) => [item.orderId, item]));
+          const updated: UserOrderRecord[] = data.orders.map((o: any) => {
+            const prev = localMap.get(o.orderId);
+            return {
+              orderId: o.orderId,
+              movieId: o.movieId || prev?.movieId || '',
+              movieTitle: o.movieTitle || prev?.movieTitle || 'Movie Order',
+              payableAmount: Number(o.payableAmount ?? prev?.payableAmount ?? 0),
+              status: o.status || prev?.status || 'pending',
+              telegramInviteLink: o.telegramInviteLink || prev?.telegramInviteLink,
+              verifiedAt: o.verifiedAt || prev?.verifiedAt,
+              createdAt: o.createdAt || prev?.createdAt || new Date().toISOString(),
+              savedAt: prev?.savedAt || Date.now(),
+            };
+          });
 
           const serverIds = new Set(updated.map((o) => o.orderId));
           const stillLocal = localOrders.filter((o) => !serverIds.has(o.orderId));
-          const merged = [...updated, ...stillLocal];
+          const merged = sortOrdersNewestFirst([...updated, ...stillLocal]);
 
           setOrders(merged);
           saveOrdersToStorage(merged);
@@ -119,8 +133,13 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
       }
 
       // Fallback to single order status check if /api/orders/recover isn't present
-      const checked = await Promise.all(
-        localOrders.map(async (item) => (await fetchSingleOrderFallback(item.orderId)) || item)
+      const checked = sortOrdersNewestFirst(
+        await Promise.all(
+          localOrders.map(async (item) => {
+            const fetched = await fetchSingleOrderFallback(item.orderId);
+            return fetched ? { ...fetched, savedAt: item.savedAt } : item;
+          })
+        )
       );
       setOrders(checked);
       saveOrdersToStorage(checked);
@@ -187,7 +206,7 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
         throw new Error('No order found with this ID');
       }
 
-      const updated = [record, ...orders];
+      const updated = sortOrdersNewestFirst([record, ...orders]);
       setOrders(updated);
       saveOrdersToStorage(updated);
       setSearchOrderId('');
@@ -199,7 +218,7 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
   };
 
   const handleRemoveOrder = (orderId: string) => {
-    const updated = orders.filter((o) => o.orderId !== orderId);
+    const updated = sortOrdersNewestFirst(orders.filter((o) => o.orderId !== orderId));
     setOrders(updated);
     saveOrdersToStorage(updated);
   };
@@ -291,7 +310,7 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
           My Orders
         </h1>
         <p className="text-xs sm:text-sm text-zinc-400">
-          All your purchased movies are saved here. Click any verified order to re-open its Telegram channel link.
+          Latest orders appear at the top. Click any verified order to open its Telegram channel link.
         </p>
       </div>
 
@@ -362,9 +381,10 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
         </div>
       ) : (
         <div className="space-y-3">
-          {orders.map((order) => {
+          {orders.map((order, index) => {
             const isVerified = order.status === 'verified';
             const hasLink = !!order.telegramInviteLink;
+            const orderNumber = orders.length - index;
 
             return (
               <div
@@ -378,6 +398,9 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
                 <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
+                      <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-purple-950/90 border border-purple-700/60 text-purple-200">
+                        #{orderNumber}
+                      </span>
                       <h3 className="font-bold text-white text-base font-['Outfit'] truncate">
                         {order.movieTitle}
                       </h3>
@@ -391,11 +414,11 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
                       <span className="text-white font-bold">
                         ₹{Number(order.payableAmount || 0).toFixed(2)}
                       </span>
-                      {order.verifiedAt && (
+                      {(order.verifiedAt || order.createdAt) && (
                         <>
                           <span>·</span>
                           <span>
-                            Verified: {new Date(order.verifiedAt).toLocaleDateString()}
+                            {new Date(order.verifiedAt || order.createdAt).toLocaleDateString()}
                           </span>
                         </>
                       )}
@@ -441,7 +464,7 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
 
       {orders.length > 0 && (
         <div className="p-3.5 rounded-xl bg-purple-950/20 border border-purple-900/40 text-[11px] text-zinc-400 leading-relaxed text-center">
-          💾 Ye orders tumhare browser mein save rehte hain. Same browser se wapas aaoge toh list yahin milegi.
+          💾 Ye orders tumhare browser mein save rehte hain. Sabse naya order sabse upar dikhta hai.
         </div>
       )}
     </div>
