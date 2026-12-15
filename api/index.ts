@@ -1,4 +1,4 @@
-// api/index.ts — Full Backend (MongoDB + Telegram + Gmail IMAP [Slice & FamPay] + Manual UTR Verify)
+// api/index.ts — Full Backend (MongoDB + Telegram + Gmail IMAP + Manual UTR Verify)
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import dotenv from 'dotenv';
@@ -209,10 +209,12 @@ function isSuspiciousUtrPattern(utr: string): string | null {
     return 'UTR is not a standard 12-digit numeric code';
   }
 
+  // All identical digits (e.g. 000000000000, 111111111111)
   if (/^(\d)\1{11}$/.test(clean)) {
     return 'Repeated single-digit pattern detected';
   }
 
+  // Strictly ascending or descending digits
   const isAscending = '012345678901'.includes(clean) || clean.split('').every((ch, idx, arr) =>
     idx === 0 || (Number(ch) - Number(arr[idx - 1]) + 10) % 10 === 1
   );
@@ -223,6 +225,7 @@ function isSuspiciousUtrPattern(utr: string): string | null {
     return 'Sequential numeric UTR pattern detected';
   }
 
+  // Low digit diversity (e.g. only 1 or 2 distinct digits across 12 digits)
   const uniqueDigits = new Set(clean.split(''));
   if (uniqueDigits.size <= 2) {
     return 'Low digit variety suspicious UTR pattern';
@@ -368,7 +371,7 @@ async function generateTelegramInviteLink(
 }
 
 // ============================================================
-// GMAIL IMAP — Slice + FamApp / FamPay Payment Verification
+// GMAIL IMAP — FamApp + FamPay + Slice Payment Verification
 // ============================================================
 interface FamAppParsedAlert {
   isValid: boolean;
@@ -515,7 +518,7 @@ function parseFamAppEmail(from: string, subject: string, text: string): FamAppPa
   return result;
 }
 
-async function fetchRecentEmails(limit: number = 30) {
+async function fetchRecentEmails(limit: number = 25) {
   const config = getGmailConfig();
   if (!isGmailConfigured()) {
     throw new Error('Gmail not configured. Set GMAIL_USER and GMAIL_APP_PASSWORD.');
@@ -604,7 +607,7 @@ async function testGmailImapConnection() {
   }
 }
 
-// Manual-UTR verification helper: checks Gmail IMAP (Slice + FamPay / FamApp)
+// Manual-UTR verification helper: verifies a single 12-digit UTR against alerts + blocks duplicates + flags risk
 async function verifySingleOrderByUtr(order: any, utr: string) {
   await connectDB();
 
@@ -628,6 +631,7 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
     };
   }
 
+  // One-time use enforcement: check if this UTR is already verified on any other order
   const existingOrderWithUtr = await OrderModel.findOne({
     orderId: { $ne: order.orderId },
     status: 'verified',
@@ -681,11 +685,6 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
     };
   }
 
-  const expectedAmount = Number(order.payableAmount || 0);
-  let matchedSource: string | null = null;
-  let matchedAmount: number | undefined;
-  let matchedTxnId: string | undefined;
-
   if (!isGmailConfigured()) {
     return {
       status: 503,
@@ -693,44 +692,37 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
         success: false,
         verified: false,
         code: 'IMAP_ERROR',
-        message: 'Verification mailbox abhi configure nahi hai. Kripya GMAIL_USER aur GMAIL_APP_PASSWORD check karein.',
+        message: 'Verification system abhi busy hai. Thodi der baad dubara try karein ya Support Team se contact karein.',
       },
     };
   }
 
-  try {
-    const emails = await fetchRecentEmails(35);
-    for (const email of emails) {
-      const haystack = `${email.from || ''} ${email.subject || ''} ${email.text || ''} ${email.html || ''}`.toUpperCase();
-      if (!haystack.includes(cleanUtr)) continue;
+  const emails = await fetchRecentEmails(30);
+  const expectedAmount = Number(order.payableAmount || 0);
 
-      const parsed = parseFamAppEmail(
-        email.from || '',
-        email.subject || '',
-        email.text || email.html || ''
-      );
+  let matchedEmail: any = null;
+  let matchedParsed: FamAppParsedAlert | null = null;
 
-      if (parsed.isValid && parsed.amount !== undefined && Math.abs(parsed.amount - expectedAmount) < 0.01) {
-        matchedSource = `${detectProvider(email.from)} alert`;
-        matchedAmount = parsed.amount;
-        matchedTxnId = parsed.fampayTxnId;
+  for (const email of emails) {
+    const haystack = `${email.from || ''} ${email.subject || ''} ${email.text || ''} ${email.html || ''}`.toUpperCase();
+    if (!haystack.includes(cleanUtr)) continue;
+
+    const parsed = parseFamAppEmail(
+      email.from || '',
+      email.subject || '',
+      email.text || email.html || ''
+    );
+
+    if (parsed.isValid && parsed.amount !== undefined) {
+      if (Math.abs(parsed.amount - expectedAmount) < 0.01) {
+        matchedEmail = email;
+        matchedParsed = parsed;
         break;
       }
     }
-  } catch (imapErr: any) {
-    console.warn('[VERIFY UTR IMAP]', imapErr.message);
-    return {
-      status: 503,
-      body: {
-        success: false,
-        verified: false,
-        code: 'IMAP_ERROR',
-        message: 'Gmail verification abhi busy hai. Thodi der baad dubara try karein.',
-      },
-    };
   }
 
-  if (!matchedSource) {
+  if (!matchedEmail || !matchedParsed) {
     const repeatAttempts = await OrderModel.countDocuments({
       orderId: { $ne: order.orderId },
       $or: [{ userUtr: cleanUtr }, { matchedUtr: cleanUtr }],
@@ -779,12 +771,12 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
   order.verifiedAt = now;
   order.utrFlag = suspiciousPattern ? 'suspicious' : 'none';
   order.utrFlagReason = suspiciousPattern || '';
-  order.matchedAmountRupees = matchedAmount ?? expectedAmount;
-  order.matchedAmountPaise = Math.round((matchedAmount ?? expectedAmount) * 100);
-  if (matchedTxnId) {
-    order.fampayTxnId = matchedTxnId;
+  order.matchedAmountRupees = matchedParsed.amount ?? expectedAmount;
+  order.matchedAmountPaise = Math.round((matchedParsed.amount ?? expectedAmount) * 100);
+  if (matchedParsed.fampayTxnId) {
+    order.fampayTxnId = matchedParsed.fampayTxnId;
   }
-  order.verificationReason = `Verified via UTR ${maskUtrCode(cleanUtr)} matching ${matchedSource}.`;
+  order.verificationReason = `Verified via manual UTR ${maskUtrCode(cleanUtr)} matching ${detectProvider(matchedEmail.from)} alert.`;
   if (inviteLink) {
     order.telegramInviteLink = inviteLink;
     order.telegramInviteGeneratedAt = now;
@@ -806,7 +798,7 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
 }
 
 // Scan helper for orders that already have a submitted 12-digit userUtr
-async function runPaymentVerificationScan(limit: number = 25) {
+async function runPaymentVerificationScan(limit: number = 20) {
   const start = Date.now();
   const details: any[] = [];
   let ordersVerifiedCount = 0;
@@ -846,13 +838,7 @@ async function runPaymentVerificationScan(limit: number = 25) {
       };
     }
 
-    let scannedEmailsCount = 0;
-    try {
-      const emails = await fetchRecentEmails(limit);
-      scannedEmailsCount = emails.length;
-    } catch {
-      scannedEmailsCount = 0;
-    }
+    const emails = await fetchRecentEmails(limit);
 
     for (const order of pendingUtrOrders) {
       const outcome = await verifySingleOrderByUtr(order, order.userUtr || '');
@@ -870,7 +856,7 @@ async function runPaymentVerificationScan(limit: number = 25) {
 
     return {
       success: true,
-      scannedEmailsCount,
+      scannedEmailsCount: emails.length,
       ordersVerifiedCount,
       ordersNeedsReviewCount,
       duplicatesRejectedCount,
@@ -1009,7 +995,7 @@ app.get('/api/movies/:id/poster', async (req, res) => {
 });
 
 // ============================================================
-// ORDER ROUTES (Fixed Amount + Slice/FamPay QR + Manual UTR Verify)
+// ORDER ROUTES (Fixed Amount + Multi-QR + Manual UTR Verify)
 // ============================================================
 app.post('/api/orders/create', async (req, res) => {
   try {
@@ -1030,12 +1016,13 @@ app.post('/api/orders/create', async (req, res) => {
     const chosenQr =
       (qrId && configuredQrs.find((q: any) => q.id === qrId)) ||
       configuredQrs[0] || {
-        id: qrId || 'slice-fampay-qr',
-        label: 'Slice / FamPay QR',
+        id: qrId || 'qr-1',
+        label: 'Payment QR 1',
         upiVpa: settings?.upiConfig?.upiVpa || process.env.UPI_VPA || 'flixvault@upi',
         payeeName: settings?.upiConfig?.payeeName || 'FlixVault Cinema',
       };
 
+    // STRICT FIXED AMOUNT (no random paise adjustment)
     const fixedPrice = extractFixedPrice(movie);
     const payableAmount = fixedPrice;
 
@@ -1067,7 +1054,7 @@ app.post('/api/orders/create', async (req, res) => {
       payableAmount,
       discountAmount: 0,
       status: 'pending',
-      selectedQrId: chosenQr.id || 'slice-fampay-qr',
+      selectedQrId: chosenQr.id || 'qr-1',
       expiresAt,
       utrFlag: 'none',
       utrFlagReason: '',
@@ -1091,6 +1078,7 @@ app.post('/api/orders/create', async (req, res) => {
   }
 });
 
+// Manual UTR verification endpoint (supports both /orders/:orderId/verify-utr and /orders/submit-utr)
 async function handleVerifyUtrRoute(req: any, res: any) {
   try {
     await connectDB();
@@ -1740,7 +1728,7 @@ app.get('/api/admin/analytics', requireAdmin, async (_req, res) => {
 // ============================================================
 app.post('/api/admin/orders/verify-payments', requireAdmin, async (req, res) => {
   try {
-    const limit = parseInt(req.body?.limit || '25', 10);
+    const limit = parseInt(req.body?.limit || '20', 10);
     const result = await runPaymentVerificationScan(limit);
     res.json(result);
   } catch (err: any) {
@@ -1758,7 +1746,7 @@ app.post('/api/admin/orders/verify-payments', requireAdmin, async (req, res) => 
 });
 
 // ============================================================
-// UPI CONFIG (Slice / FamPay)
+// UPI CONFIG
 // ============================================================
 app.get('/api/admin/upi-config', requireAdmin, async (_req, res) => {
   try {
