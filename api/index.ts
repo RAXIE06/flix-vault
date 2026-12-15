@@ -375,6 +375,7 @@ function getBharatPeConfig() {
   return {
     merchantId: (process.env.BHARATPE_MERCHANT_ID || '').trim(),
     apiToken: (process.env.BHARATPE_API_TOKEN || '').trim(),
+    cookie: (process.env.BHARATPE_COOKIE || '').trim(),
     txnUrl: (
       process.env.BHARATPE_TXN_URL ||
       'https://payments-tesseract.bharatpe.in/api/v1/merchant/transactions'
@@ -384,7 +385,7 @@ function getBharatPeConfig() {
 
 function isBharatPeConfigured(): boolean {
   const c = getBharatPeConfig();
-  return !!(c.merchantId && c.apiToken);
+  return !!(c.merchantId && (c.apiToken || c.cookie));
 }
 
 function formatBharatPeDate(d: Date): string {
@@ -423,23 +424,35 @@ async function verifyViaBharatPeApi(
 
   const url = `${cfg.txnUrl}${cfg.txnUrl.includes('?') ? '&' : '?'}${params.toString()}`;
 
+  const headers: Record<string, string> = {
+    'merchant-id': cfg.merchantId,
+    Accept: 'application/json',
+  };
+
+  if (cfg.apiToken) {
+    headers.token = cfg.apiToken;
+    headers.Authorization = `Bearer ${cfg.apiToken}`;
+  }
+
+  if (cfg.cookie) {
+    headers.Cookie = cfg.cookie;
+  }
+
   try {
     const response = await fetch(url, {
       method: 'GET',
-      headers: {
-        token: cfg.apiToken,
-        Authorization: `Bearer ${cfg.apiToken}`,
-        'merchant-id': cfg.merchantId,
-        Accept: 'application/json',
-      },
+      headers,
     });
 
     if (!response.ok) {
-      return { matched: false, reason: `BharatPe API HTTP ${response.status}` };
+      const reason = `BharatPe API HTTP ${response.status}`;
+      console.warn('[BHARATPE API]', reason, cfg.cookie ? '(with cookie)' : '(no cookie)');
+      return { matched: false, reason };
     }
 
     const json: any = await response.json();
     const txns = extractTransactionItems(json);
+    console.log(`[BHARATPE API] Fetched ${txns.length} transactions`);
 
     for (const tx of txns) {
       const statusStr = String(tx?.status || tx?.txnStatus || tx?.paymentStatus || 'SUCCESS').toUpperCase();
@@ -1048,6 +1061,7 @@ app.get('/api/health', async (_req, res) => {
     },
     bharatpe: {
       configured: isBharatPeConfigured(),
+      cookieEnabled: !!getBharatPeConfig().cookie,
     },
     cron: {
       configured: !!process.env.CRON_SECRET,
