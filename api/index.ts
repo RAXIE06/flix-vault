@@ -388,11 +388,11 @@ function isBharatPeConfigured(): boolean {
   return !!(c.merchantId && (c.apiToken || c.cookie));
 }
 
-function formatBharatPeDate(d: Date): string {
+function formatBharatPeDateTime(d: Date, endOfDay = false): string {
   const yyyy = d.getFullYear();
   const mm = String(d.getMonth() + 1).padStart(2, '0');
   const dd = String(d.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
+  return `${yyyy}-${mm}-${dd} ${endOfDay ? '23:59:59' : '00:00:00'}`;
 }
 
 function extractTransactionItems(rawPayload: any): any[] {
@@ -416,11 +416,24 @@ async function verifyViaBharatPeApi(
 
   const now = new Date();
   const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
-  const params = new URLSearchParams({
-    merchantId: cfg.merchantId,
-    fromDate: formatBharatPeDate(yesterday),
-    toDate: formatBharatPeDate(now),
-  });
+  const isAllHistory = cfg.txnUrl.includes('allHistory');
+
+  const params = isAllHistory
+    ? new URLSearchParams({
+        type: 'txns',
+        merchant_id: cfg.merchantId,
+        start_date: formatBharatPeDateTime(yesterday, false),
+        end_date: formatBharatPeDateTime(now, true),
+      })
+    : new URLSearchParams({
+        module: 'PAYMENT_QR',
+        merchantId: cfg.merchantId,
+        sDate: String(yesterday.getTime()),
+        eDate: String(now.getTime()),
+        pageSize: '50',
+        pageCount: '0',
+        isFromOtDashboard: '1',
+      });
 
   const url = `${cfg.txnUrl}${cfg.txnUrl.includes('?') ? '&' : '?'}${params.toString()}`;
 
@@ -445,8 +458,9 @@ async function verifyViaBharatPeApi(
     });
 
     if (!response.ok) {
+      const errText = await response.text().catch(() => '');
       const reason = `BharatPe API HTTP ${response.status}`;
-      console.warn('[BHARATPE API]', reason, cfg.cookie ? '(with cookie)' : '(no cookie)');
+      console.warn('[BHARATPE API]', reason, cfg.cookie ? '(with cookie)' : '(no cookie)', errText.slice(0, 200));
       return { matched: false, reason };
     }
 
