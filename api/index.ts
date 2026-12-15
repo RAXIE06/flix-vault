@@ -1,4 +1,4 @@
-// api/index.ts — Full Backend (MongoDB + Telegram + Gmail IMAP + Manual UTR Verify)
+// api/index.ts — Full Backend (MongoDB + Telegram + Gmail IMAP + BharatPe API + Manual UTR Verify)
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import dotenv from 'dotenv';
@@ -142,6 +142,7 @@ const OrderSchema = new mongoose.Schema({
   matchedUtr: String,
   maskedUtr: String,
   fampayTxnId: String,
+  bharatpeTxnId: String,
   verifiedAt: Date,
   verificationReason: String,
   matchedAmountPaise: Number,
@@ -209,12 +210,10 @@ function isSuspiciousUtrPattern(utr: string): string | null {
     return 'UTR is not a standard 12-digit numeric code';
   }
 
-  // All identical digits (e.g. 000000000000, 111111111111)
   if (/^(\d)\1{11}$/.test(clean)) {
     return 'Repeated single-digit pattern detected';
   }
 
-  // Strictly ascending or descending digits
   const isAscending = '012345678901'.includes(clean) || clean.split('').every((ch, idx, arr) =>
     idx === 0 || (Number(ch) - Number(arr[idx - 1]) + 10) % 10 === 1
   );
@@ -225,7 +224,6 @@ function isSuspiciousUtrPattern(utr: string): string | null {
     return 'Sequential numeric UTR pattern detected';
   }
 
-  // Low digit diversity (e.g. only 1 or 2 distinct digits across 12 digits)
   const uniqueDigits = new Set(clean.split(''));
   if (uniqueDigits.size <= 2) {
     return 'Low digit variety suspicious UTR pattern';
@@ -371,6 +369,123 @@ async function generateTelegramInviteLink(
 }
 
 // ============================================================
+// BHARATPE MERCHANT API — Direct UTR + Amount Lookup
+// ============================================================
+function getBharatPeConfig() {
+  return {
+    merchantId: (process.env.BHARATPE_MERCHANT_ID || '').trim(),
+    apiToken: (process.env.BHARATPE_API_TOKEN || '').trim(),
+    txnUrl: (
+      process.env.BHARATPE_TXN_URL ||
+      'https://payments-tesseract.bharatpe.in/api/v1/merchant/transactions'
+    ).trim(),
+  };
+}
+
+function isBharatPeConfigured(): boolean {
+  const c = getBharatPeConfig();
+  return !!(c.merchantId && c.apiToken);
+}
+
+function formatBharatPeDate(d: Date): string {
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function extractTransactionItems(rawPayload: any): any[] {
+  if (!rawPayload) return [];
+  if (Array.isArray(rawPayload)) return rawPayload;
+  if (Array.isArray(rawPayload?.data?.transactions)) return rawPayload.data.transactions;
+  if (Array.isArray(rawPayload?.data?.paymentTxnList)) return rawPayload.data.paymentTxnList;
+  if (Array.isArray(rawPayload?.transactions)) return rawPayload.transactions;
+  if (Array.isArray(rawPayload?.data)) return rawPayload.data;
+  return [];
+}
+
+async function verifyViaBharatPeApi(
+  cleanUtr: string,
+  expectedAmount: number
+): Promise<{ matched: boolean; amount?: number; txnId?: string; reason?: string }> {
+  const cfg = getBharatPeConfig();
+  if (!isBharatPeConfigured()) {
+    return { matched: false, reason: 'BharatPe credentials not configured' };
+  }
+
+  const now = new Date();
+  const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const params = new URLSearchParams({
+    merchantId: cfg.merchantId,
+    fromDate: formatBharatPeDate(yesterday),
+    toDate: formatBharatPeDate(now),
+  });
+
+  const url = `${cfg.txnUrl}${cfg.txnUrl.includes('?') ? '&' : '?'}${params.toString()}`;
+
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        token: cfg.apiToken,
+        Authorization: `Bearer ${cfg.apiToken}`,
+        'merchant-id': cfg.merchantId,
+        Accept: 'application/json',
+      },
+    });
+
+    if (!response.ok) {
+      return { matched: false, reason: `BharatPe API HTTP ${response.status}` };
+    }
+
+    const json: any = await response.json();
+    const txns = extractTransactionItems(json);
+
+    for (const tx of txns) {
+      const statusStr = String(tx?.status || tx?.txnStatus || tx?.paymentStatus || 'SUCCESS').toUpperCase();
+      if (statusStr.includes('FAIL') || statusStr.includes('DECLIN') || statusStr.includes('REFUND')) {
+        continue;
+      }
+
+      const candidateUtrs = [
+        tx?.utr,
+        tx?.bankReferenceNo,
+        tx?.bankRefNo,
+        tx?.rrn,
+        tx?.upiReference,
+        tx?.referenceId,
+        tx?.txnId,
+      ]
+        .map((v) => normalizeUtr(v))
+        .filter(Boolean);
+
+      if (!candidateUtrs.includes(cleanUtr)) {
+        continue;
+      }
+
+      const rawAmt = tx?.amount ?? tx?.txnAmount ?? tx?.paymentAmount ?? tx?.value;
+      const amt = typeof rawAmt === 'number' ? rawAmt : parseFloat(String(rawAmt || '').replace(/[^0-9.]/g, ''));
+      if (isNaN(amt) || amt <= 0) {
+        continue;
+      }
+
+      if (Math.abs(amt - expectedAmount) < 0.01) {
+        return {
+          matched: true,
+          amount: amt,
+          txnId: String(tx?.txnId || tx?.transactionId || tx?.id || cleanUtr),
+        };
+      }
+    }
+
+    return { matched: false, reason: 'UTR/amount not found in BharatPe transactions' };
+  } catch (err: any) {
+    console.warn('[BHARATPE API] Lookup error:', err.message);
+    return { matched: false, reason: err.message };
+  }
+}
+
+// ============================================================
 // GMAIL IMAP — FamApp + FamPay + Slice Payment Verification
 // ============================================================
 interface FamAppParsedAlert {
@@ -381,14 +496,14 @@ interface FamAppParsedAlert {
   sender?: string;
   receivedAt?: Date;
   detectionReason?: string;
-  provider?: 'famapp' | 'fampay' | 'slice' | 'unknown';
+  provider?: 'famapp' | 'fampay' | 'slice' | 'bharatpe' | 'unknown';
 }
 
 function getGmailConfig() {
   const primary = (process.env.GMAIL_VERIFIED_SENDER || 'no-reply@famapp.in').trim();
   const additionalRaw = (
     process.env.GMAIL_ADDITIONAL_SENDERS ??
-    'slice.bank.in,noreply@slice.bank.in,no-reply@famapp.in,no-replay@famapp.in,famapp.in,fampay.in,fampay.club'
+    'slice.bank.in,noreply@slice.bank.in,no-reply@famapp.in,no-replay@famapp.in,famapp.in,fampay.in,fampay.club,bharatpe.com'
   ).trim();
   const additional = additionalRaw
     .split(',')
@@ -406,9 +521,10 @@ function getGmailConfig() {
   };
 }
 
-function detectProvider(from: string): 'famapp' | 'fampay' | 'slice' | 'unknown' {
+function detectProvider(from: string): 'famapp' | 'fampay' | 'slice' | 'bharatpe' | 'unknown' {
   const s = (from || '').toLowerCase();
   if (s.includes('slice')) return 'slice';
+  if (s.includes('bharatpe')) return 'bharatpe';
   if (s.includes('famapp')) return 'famapp';
   if (s.includes('fampay')) return 'fampay';
   return 'unknown';
@@ -607,7 +723,7 @@ async function testGmailImapConnection() {
   }
 }
 
-// Manual-UTR verification helper: verifies a single 12-digit UTR against alerts + blocks duplicates + flags risk
+// Manual-UTR verification helper: checks Gmail IMAP first, then BharatPe Merchant API fallback
 async function verifySingleOrderByUtr(order: any, utr: string) {
   await connectDB();
 
@@ -631,7 +747,6 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
     };
   }
 
-  // One-time use enforcement: check if this UTR is already verified on any other order
   const existingOrderWithUtr = await OrderModel.findOne({
     orderId: { $ne: order.orderId },
     status: 'verified',
@@ -685,7 +800,46 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
     };
   }
 
-  if (!isGmailConfigured()) {
+  const expectedAmount = Number(order.payableAmount || 0);
+  let matchedSource: string | null = null;
+  let matchedAmount: number | undefined;
+  let matchedTxnId: string | undefined;
+
+  if (isGmailConfigured()) {
+    try {
+      const emails = await fetchRecentEmails(30);
+      for (const email of emails) {
+        const haystack = `${email.from || ''} ${email.subject || ''} ${email.text || ''} ${email.html || ''}`.toUpperCase();
+        if (!haystack.includes(cleanUtr)) continue;
+
+        const parsed = parseFamAppEmail(
+          email.from || '',
+          email.subject || '',
+          email.text || email.html || ''
+        );
+
+        if (parsed.isValid && parsed.amount !== undefined && Math.abs(parsed.amount - expectedAmount) < 0.01) {
+          matchedSource = `${detectProvider(email.from)} alert`;
+          matchedAmount = parsed.amount;
+          matchedTxnId = parsed.fampayTxnId;
+          break;
+        }
+      }
+    } catch (imapErr: any) {
+      console.warn('[VERIFY UTR IMAP]', imapErr.message);
+    }
+  }
+
+  if (!matchedSource && isBharatPeConfigured()) {
+    const bpResult = await verifyViaBharatPeApi(cleanUtr, expectedAmount);
+    if (bpResult.matched) {
+      matchedSource = 'BharatPe API';
+      matchedAmount = bpResult.amount;
+      matchedTxnId = bpResult.txnId;
+    }
+  }
+
+  if (!matchedSource && !isGmailConfigured() && !isBharatPeConfigured()) {
     return {
       status: 503,
       body: {
@@ -697,32 +851,7 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
     };
   }
 
-  const emails = await fetchRecentEmails(30);
-  const expectedAmount = Number(order.payableAmount || 0);
-
-  let matchedEmail: any = null;
-  let matchedParsed: FamAppParsedAlert | null = null;
-
-  for (const email of emails) {
-    const haystack = `${email.from || ''} ${email.subject || ''} ${email.text || ''} ${email.html || ''}`.toUpperCase();
-    if (!haystack.includes(cleanUtr)) continue;
-
-    const parsed = parseFamAppEmail(
-      email.from || '',
-      email.subject || '',
-      email.text || email.html || ''
-    );
-
-    if (parsed.isValid && parsed.amount !== undefined) {
-      if (Math.abs(parsed.amount - expectedAmount) < 0.01) {
-        matchedEmail = email;
-        matchedParsed = parsed;
-        break;
-      }
-    }
-  }
-
-  if (!matchedEmail || !matchedParsed) {
+  if (!matchedSource) {
     const repeatAttempts = await OrderModel.countDocuments({
       orderId: { $ne: order.orderId },
       $or: [{ userUtr: cleanUtr }, { matchedUtr: cleanUtr }],
@@ -771,12 +900,16 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
   order.verifiedAt = now;
   order.utrFlag = suspiciousPattern ? 'suspicious' : 'none';
   order.utrFlagReason = suspiciousPattern || '';
-  order.matchedAmountRupees = matchedParsed.amount ?? expectedAmount;
-  order.matchedAmountPaise = Math.round((matchedParsed.amount ?? expectedAmount) * 100);
-  if (matchedParsed.fampayTxnId) {
-    order.fampayTxnId = matchedParsed.fampayTxnId;
+  order.matchedAmountRupees = matchedAmount ?? expectedAmount;
+  order.matchedAmountPaise = Math.round((matchedAmount ?? expectedAmount) * 100);
+  if (matchedTxnId) {
+    if (matchedSource === 'BharatPe API') {
+      order.bharatpeTxnId = matchedTxnId;
+    } else {
+      order.fampayTxnId = matchedTxnId;
+    }
   }
-  order.verificationReason = `Verified via manual UTR ${maskUtrCode(cleanUtr)} matching ${detectProvider(matchedEmail.from)} alert.`;
+  order.verificationReason = `Verified via UTR ${maskUtrCode(cleanUtr)} matching ${matchedSource}.`;
   if (inviteLink) {
     order.telegramInviteLink = inviteLink;
     order.telegramInviteGeneratedAt = now;
@@ -808,7 +941,7 @@ async function runPaymentVerificationScan(limit: number = 20) {
   try {
     await connectDB();
 
-    if (!isGmailConfigured()) {
+    if (!isGmailConfigured() && !isBharatPeConfigured()) {
       return {
         success: false,
         scannedEmailsCount: 0,
@@ -817,7 +950,7 @@ async function runPaymentVerificationScan(limit: number = 20) {
         duplicatesRejectedCount: 0,
         details: [],
         durationMs: Date.now() - start,
-        error: 'Verification mailbox not configured',
+        error: 'Verification mailbox or BharatPe API not configured',
       };
     }
 
@@ -838,7 +971,15 @@ async function runPaymentVerificationScan(limit: number = 20) {
       };
     }
 
-    const emails = await fetchRecentEmails(limit);
+    let scannedEmailsCount = 0;
+    if (isGmailConfigured()) {
+      try {
+        const emails = await fetchRecentEmails(limit);
+        scannedEmailsCount = emails.length;
+      } catch {
+        scannedEmailsCount = 0;
+      }
+    }
 
     for (const order of pendingUtrOrders) {
       const outcome = await verifySingleOrderByUtr(order, order.userUtr || '');
@@ -856,7 +997,7 @@ async function runPaymentVerificationScan(limit: number = 20) {
 
     return {
       success: true,
-      scannedEmailsCount: emails.length,
+      scannedEmailsCount,
       ordersVerifiedCount,
       ordersNeedsReviewCount,
       duplicatesRejectedCount,
@@ -904,6 +1045,9 @@ app.get('/api/health', async (_req, res) => {
     gmail: {
       configured: isGmailConfigured(),
       verifiedSenders: getGmailConfig().verifiedSenders,
+    },
+    bharatpe: {
+      configured: isBharatPeConfigured(),
     },
     cron: {
       configured: !!process.env.CRON_SECRET,
@@ -1022,7 +1166,6 @@ app.post('/api/orders/create', async (req, res) => {
         payeeName: settings?.upiConfig?.payeeName || 'FlixVault Cinema',
       };
 
-    // STRICT FIXED AMOUNT (no random paise adjustment)
     const fixedPrice = extractFixedPrice(movie);
     const payableAmount = fixedPrice;
 
@@ -1078,7 +1221,6 @@ app.post('/api/orders/create', async (req, res) => {
   }
 });
 
-// Manual UTR verification endpoint (supports both /orders/:orderId/verify-utr and /orders/submit-utr)
 async function handleVerifyUtrRoute(req: any, res: any) {
   try {
     await connectDB();
