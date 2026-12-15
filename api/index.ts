@@ -1,4 +1,4 @@
-// api/index.ts — Full Backend (MongoDB + Telegram + Gmail IMAP + BharatPe API + Manual UTR Verify)
+// api/index.ts — Full Backend (MongoDB + Telegram + Gmail IMAP [Slice & FamPay] + Manual UTR Verify)
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import dotenv from 'dotenv';
@@ -142,7 +142,6 @@ const OrderSchema = new mongoose.Schema({
   matchedUtr: String,
   maskedUtr: String,
   fampayTxnId: String,
-  bharatpeTxnId: String,
   verifiedAt: Date,
   verificationReason: String,
   matchedAmountPaise: Number,
@@ -369,151 +368,7 @@ async function generateTelegramInviteLink(
 }
 
 // ============================================================
-// BHARATPE MERCHANT API — Direct UTR + Amount Lookup
-// ============================================================
-function getBharatPeConfig() {
-  return {
-    merchantId: (process.env.BHARATPE_MERCHANT_ID || '').trim(),
-    apiToken: (process.env.BHARATPE_API_TOKEN || '').trim(),
-    cookie: (process.env.BHARATPE_COOKIE || '').trim(),
-    txnUrl: (
-      process.env.BHARATPE_TXN_URL ||
-      'https://payments-tesseract.bharatpe.in/api/v1/merchant/transactions'
-    ).trim(),
-  };
-}
-
-function isBharatPeConfigured(): boolean {
-  const c = getBharatPeConfig();
-  return !!(c.merchantId && (c.apiToken || c.cookie));
-}
-
-function formatBharatPeDateTime(d: Date, endOfDay = false): string {
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd} ${endOfDay ? '23:59:59' : '00:00:00'}`;
-}
-
-function extractTransactionItems(rawPayload: any): any[] {
-  if (!rawPayload) return [];
-  if (Array.isArray(rawPayload)) return rawPayload;
-  if (Array.isArray(rawPayload?.data?.transactions)) return rawPayload.data.transactions;
-  if (Array.isArray(rawPayload?.data?.paymentTxnList)) return rawPayload.data.paymentTxnList;
-  if (Array.isArray(rawPayload?.transactions)) return rawPayload.transactions;
-  if (Array.isArray(rawPayload?.data)) return rawPayload.data;
-  return [];
-}
-
-async function verifyViaBharatPeApi(
-  cleanUtr: string,
-  expectedAmount: number
-): Promise<{ matched: boolean; amount?: number; txnId?: string; reason?: string }> {
-  const cfg = getBharatPeConfig();
-  if (!isBharatPeConfigured()) {
-    return { matched: false, reason: 'BharatPe credentials not configured' };
-  }
-
-  const now = new Date();
-  const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
-  const isAllHistory = cfg.txnUrl.includes('allHistory');
-
-  const params = isAllHistory
-    ? new URLSearchParams({
-        type: 'txns',
-        merchant_id: cfg.merchantId,
-        start_date: formatBharatPeDateTime(yesterday, false),
-        end_date: formatBharatPeDateTime(now, true),
-      })
-    : new URLSearchParams({
-        module: 'PAYMENT_QR',
-        merchantId: cfg.merchantId,
-        sDate: String(yesterday.getTime()),
-        eDate: String(now.getTime()),
-        pageSize: '50',
-        pageCount: '0',
-        isFromOtDashboard: '1',
-      });
-
-  const url = `${cfg.txnUrl}${cfg.txnUrl.includes('?') ? '&' : '?'}${params.toString()}`;
-
-  const headers: Record<string, string> = {
-    'merchant-id': cfg.merchantId,
-    Accept: 'application/json',
-  };
-
-  if (cfg.apiToken) {
-    headers.token = cfg.apiToken;
-    headers.Authorization = `Bearer ${cfg.apiToken}`;
-  }
-
-  if (cfg.cookie) {
-    headers.Cookie = cfg.cookie;
-  }
-
-  try {
-    const response = await fetch(url, {
-      method: 'GET',
-      headers,
-    });
-
-    if (!response.ok) {
-      const errText = await response.text().catch(() => '');
-      const reason = `BharatPe API HTTP ${response.status}`;
-      console.warn('[BHARATPE API]', reason, cfg.cookie ? '(with cookie)' : '(no cookie)', errText.slice(0, 200));
-      return { matched: false, reason };
-    }
-
-    const json: any = await response.json();
-    const txns = extractTransactionItems(json);
-    console.log(`[BHARATPE API] Fetched ${txns.length} transactions`);
-
-    for (const tx of txns) {
-      const statusStr = String(tx?.status || tx?.txnStatus || tx?.paymentStatus || 'SUCCESS').toUpperCase();
-      if (statusStr.includes('FAIL') || statusStr.includes('DECLIN') || statusStr.includes('REFUND')) {
-        continue;
-      }
-
-      const candidateUtrs = [
-        tx?.utr,
-        tx?.bankReferenceNo,
-        tx?.bankRefNo,
-        tx?.rrn,
-        tx?.upiReference,
-        tx?.referenceId,
-        tx?.txnId,
-      ]
-        .map((v) => normalizeUtr(v))
-        .filter(Boolean);
-
-      if (!candidateUtrs.includes(cleanUtr)) {
-        continue;
-      }
-
-      const rawAmt = tx?.amount ?? tx?.txnAmount ?? tx?.paymentAmount ?? tx?.value;
-      const amt = typeof rawAmt === 'number' ? rawAmt : parseFloat(String(rawAmt || '').replace(/[^0-9.]/g, ''));
-      if (isNaN(amt) || amt <= 0) {
-        continue;
-      }
-
-      if (Math.abs(amt - expectedAmount) < 0.01) {
-        return {
-          matched: true,
-          amount: amt,
-          txnId: String(tx?.txnId || tx?.transactionId || tx?.id || cleanUtr),
-        };
-      }
-    }
-
-    return { matched: false, reason: 'UTR/amount not found in BharatPe transactions' };
-  } catch (err: any) {
-    console.warn('[BHARATPE API] Lookup error:', err.message);
-    return { matched: false, reason: err.message };
-  }
-}
-
-// ============================================================
-// GMAIL IMAP — FamApp + FamPay + Slice Payment Verification
+// GMAIL IMAP — Slice + FamApp / FamPay Payment Verification
 // ============================================================
 interface FamAppParsedAlert {
   isValid: boolean;
@@ -523,14 +378,14 @@ interface FamAppParsedAlert {
   sender?: string;
   receivedAt?: Date;
   detectionReason?: string;
-  provider?: 'famapp' | 'fampay' | 'slice' | 'bharatpe' | 'unknown';
+  provider?: 'famapp' | 'fampay' | 'slice' | 'unknown';
 }
 
 function getGmailConfig() {
   const primary = (process.env.GMAIL_VERIFIED_SENDER || 'no-reply@famapp.in').trim();
   const additionalRaw = (
     process.env.GMAIL_ADDITIONAL_SENDERS ??
-    'slice.bank.in,noreply@slice.bank.in,no-reply@famapp.in,no-replay@famapp.in,famapp.in,fampay.in,fampay.club,bharatpe.com'
+    'slice.bank.in,noreply@slice.bank.in,no-reply@famapp.in,no-replay@famapp.in,famapp.in,fampay.in,fampay.club'
   ).trim();
   const additional = additionalRaw
     .split(',')
@@ -548,10 +403,9 @@ function getGmailConfig() {
   };
 }
 
-function detectProvider(from: string): 'famapp' | 'fampay' | 'slice' | 'bharatpe' | 'unknown' {
+function detectProvider(from: string): 'famapp' | 'fampay' | 'slice' | 'unknown' {
   const s = (from || '').toLowerCase();
   if (s.includes('slice')) return 'slice';
-  if (s.includes('bharatpe')) return 'bharatpe';
   if (s.includes('famapp')) return 'famapp';
   if (s.includes('fampay')) return 'fampay';
   return 'unknown';
@@ -661,7 +515,7 @@ function parseFamAppEmail(from: string, subject: string, text: string): FamAppPa
   return result;
 }
 
-async function fetchRecentEmails(limit: number = 25) {
+async function fetchRecentEmails(limit: number = 30) {
   const config = getGmailConfig();
   if (!isGmailConfigured()) {
     throw new Error('Gmail not configured. Set GMAIL_USER and GMAIL_APP_PASSWORD.');
@@ -750,7 +604,7 @@ async function testGmailImapConnection() {
   }
 }
 
-// Manual-UTR verification helper: checks Gmail IMAP first, then BharatPe Merchant API fallback
+// Manual-UTR verification helper: checks Gmail IMAP (Slice + FamPay / FamApp)
 async function verifySingleOrderByUtr(order: any, utr: string) {
   await connectDB();
 
@@ -832,48 +686,46 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
   let matchedAmount: number | undefined;
   let matchedTxnId: string | undefined;
 
-  if (isGmailConfigured()) {
-    try {
-      const emails = await fetchRecentEmails(30);
-      for (const email of emails) {
-        const haystack = `${email.from || ''} ${email.subject || ''} ${email.text || ''} ${email.html || ''}`.toUpperCase();
-        if (!haystack.includes(cleanUtr)) continue;
-
-        const parsed = parseFamAppEmail(
-          email.from || '',
-          email.subject || '',
-          email.text || email.html || ''
-        );
-
-        if (parsed.isValid && parsed.amount !== undefined && Math.abs(parsed.amount - expectedAmount) < 0.01) {
-          matchedSource = `${detectProvider(email.from)} alert`;
-          matchedAmount = parsed.amount;
-          matchedTxnId = parsed.fampayTxnId;
-          break;
-        }
-      }
-    } catch (imapErr: any) {
-      console.warn('[VERIFY UTR IMAP]', imapErr.message);
-    }
-  }
-
-  if (!matchedSource && isBharatPeConfigured()) {
-    const bpResult = await verifyViaBharatPeApi(cleanUtr, expectedAmount);
-    if (bpResult.matched) {
-      matchedSource = 'BharatPe API';
-      matchedAmount = bpResult.amount;
-      matchedTxnId = bpResult.txnId;
-    }
-  }
-
-  if (!matchedSource && !isGmailConfigured() && !isBharatPeConfigured()) {
+  if (!isGmailConfigured()) {
     return {
       status: 503,
       body: {
         success: false,
         verified: false,
         code: 'IMAP_ERROR',
-        message: 'Verification system abhi busy hai. Thodi der baad dubara try karein ya Support Team se contact karein.',
+        message: 'Verification mailbox abhi configure nahi hai. Kripya GMAIL_USER aur GMAIL_APP_PASSWORD check karein.',
+      },
+    };
+  }
+
+  try {
+    const emails = await fetchRecentEmails(35);
+    for (const email of emails) {
+      const haystack = `${email.from || ''} ${email.subject || ''} ${email.text || ''} ${email.html || ''}`.toUpperCase();
+      if (!haystack.includes(cleanUtr)) continue;
+
+      const parsed = parseFamAppEmail(
+        email.from || '',
+        email.subject || '',
+        email.text || email.html || ''
+      );
+
+      if (parsed.isValid && parsed.amount !== undefined && Math.abs(parsed.amount - expectedAmount) < 0.01) {
+        matchedSource = `${detectProvider(email.from)} alert`;
+        matchedAmount = parsed.amount;
+        matchedTxnId = parsed.fampayTxnId;
+        break;
+      }
+    }
+  } catch (imapErr: any) {
+    console.warn('[VERIFY UTR IMAP]', imapErr.message);
+    return {
+      status: 503,
+      body: {
+        success: false,
+        verified: false,
+        code: 'IMAP_ERROR',
+        message: 'Gmail verification abhi busy hai. Thodi der baad dubara try karein.',
       },
     };
   }
@@ -930,11 +782,7 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
   order.matchedAmountRupees = matchedAmount ?? expectedAmount;
   order.matchedAmountPaise = Math.round((matchedAmount ?? expectedAmount) * 100);
   if (matchedTxnId) {
-    if (matchedSource === 'BharatPe API') {
-      order.bharatpeTxnId = matchedTxnId;
-    } else {
-      order.fampayTxnId = matchedTxnId;
-    }
+    order.fampayTxnId = matchedTxnId;
   }
   order.verificationReason = `Verified via UTR ${maskUtrCode(cleanUtr)} matching ${matchedSource}.`;
   if (inviteLink) {
@@ -958,7 +806,7 @@ async function verifySingleOrderByUtr(order: any, utr: string) {
 }
 
 // Scan helper for orders that already have a submitted 12-digit userUtr
-async function runPaymentVerificationScan(limit: number = 20) {
+async function runPaymentVerificationScan(limit: number = 25) {
   const start = Date.now();
   const details: any[] = [];
   let ordersVerifiedCount = 0;
@@ -968,7 +816,7 @@ async function runPaymentVerificationScan(limit: number = 20) {
   try {
     await connectDB();
 
-    if (!isGmailConfigured() && !isBharatPeConfigured()) {
+    if (!isGmailConfigured()) {
       return {
         success: false,
         scannedEmailsCount: 0,
@@ -977,7 +825,7 @@ async function runPaymentVerificationScan(limit: number = 20) {
         duplicatesRejectedCount: 0,
         details: [],
         durationMs: Date.now() - start,
-        error: 'Verification mailbox or BharatPe API not configured',
+        error: 'Verification mailbox not configured',
       };
     }
 
@@ -999,13 +847,11 @@ async function runPaymentVerificationScan(limit: number = 20) {
     }
 
     let scannedEmailsCount = 0;
-    if (isGmailConfigured()) {
-      try {
-        const emails = await fetchRecentEmails(limit);
-        scannedEmailsCount = emails.length;
-      } catch {
-        scannedEmailsCount = 0;
-      }
+    try {
+      const emails = await fetchRecentEmails(limit);
+      scannedEmailsCount = emails.length;
+    } catch {
+      scannedEmailsCount = 0;
     }
 
     for (const order of pendingUtrOrders) {
@@ -1072,10 +918,6 @@ app.get('/api/health', async (_req, res) => {
     gmail: {
       configured: isGmailConfigured(),
       verifiedSenders: getGmailConfig().verifiedSenders,
-    },
-    bharatpe: {
-      configured: isBharatPeConfigured(),
-      cookieEnabled: !!getBharatPeConfig().cookie,
     },
     cron: {
       configured: !!process.env.CRON_SECRET,
@@ -1167,7 +1009,7 @@ app.get('/api/movies/:id/poster', async (req, res) => {
 });
 
 // ============================================================
-// ORDER ROUTES (Fixed Amount + Multi-QR + Manual UTR Verify)
+// ORDER ROUTES (Fixed Amount + Slice/FamPay QR + Manual UTR Verify)
 // ============================================================
 app.post('/api/orders/create', async (req, res) => {
   try {
@@ -1188,8 +1030,8 @@ app.post('/api/orders/create', async (req, res) => {
     const chosenQr =
       (qrId && configuredQrs.find((q: any) => q.id === qrId)) ||
       configuredQrs[0] || {
-        id: qrId || 'qr-1',
-        label: 'Payment QR 1',
+        id: qrId || 'slice-fampay-qr',
+        label: 'Slice / FamPay QR',
         upiVpa: settings?.upiConfig?.upiVpa || process.env.UPI_VPA || 'flixvault@upi',
         payeeName: settings?.upiConfig?.payeeName || 'FlixVault Cinema',
       };
@@ -1225,7 +1067,7 @@ app.post('/api/orders/create', async (req, res) => {
       payableAmount,
       discountAmount: 0,
       status: 'pending',
-      selectedQrId: chosenQr.id || 'qr-1',
+      selectedQrId: chosenQr.id || 'slice-fampay-qr',
       expiresAt,
       utrFlag: 'none',
       utrFlagReason: '',
@@ -1898,7 +1740,7 @@ app.get('/api/admin/analytics', requireAdmin, async (_req, res) => {
 // ============================================================
 app.post('/api/admin/orders/verify-payments', requireAdmin, async (req, res) => {
   try {
-    const limit = parseInt(req.body?.limit || '20', 10);
+    const limit = parseInt(req.body?.limit || '25', 10);
     const result = await runPaymentVerificationScan(limit);
     res.json(result);
   } catch (err: any) {
@@ -1916,7 +1758,7 @@ app.post('/api/admin/orders/verify-payments', requireAdmin, async (req, res) => 
 });
 
 // ============================================================
-// UPI CONFIG
+// UPI CONFIG (Slice / FamPay)
 // ============================================================
 app.get('/api/admin/upi-config', requireAdmin, async (_req, res) => {
   try {
