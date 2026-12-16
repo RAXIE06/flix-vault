@@ -45,13 +45,13 @@ export const Footer: React.FC<FooterProps> = ({
             )}
 
             <a
-              href="https://t.me/Owner_helpbot"
+              href="https://t.me/Premium_MembershipXBot"
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-emerald-950/60 hover:bg-emerald-900/70 text-emerald-300 hover:text-emerald-200 border border-emerald-700/50 transition-all font-semibold text-xs"
             >
               <Send className="w-3.5 h-3.5" />
-              <span>@Owner_helpbot</span>
+              <span>@Premium_MembershipXBot</span>
             </a>
           </div>
         </div>
