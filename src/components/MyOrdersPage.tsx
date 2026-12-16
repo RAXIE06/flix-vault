@@ -279,7 +279,7 @@ export const MyOrdersPage: React.FC<MyOrdersPageProps> = ({ onBack }) => {
 
         <div className="flex items-center gap-2">
           <a
-            href="https://t.me/Owner_helpbot"
+            href="https://t.me/Premium_MembershipXBot"
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300 hover:text-emerald-200 transition-colors px-3 py-2 rounded-lg bg-emerald-950/40 border border-emerald-700/50"
