@@ -55,7 +55,7 @@ export const Header: React.FC<HeaderProps> = ({
   }, []);
 
   const fallback =
-    '📢 Welcome to FlixVault — Buy any movie for just ₹19! Instant Telegram delivery. Support: @Owner_helpbot';
+    '📢 Welcome to FlixVault — Buy any movie for just ₹19! Instant Telegram delivery. Support: @Premium_MembershipXBot';
   const notice = announcementText || fallback;
   const showMarquee = announcementEnabled && notice.trim().length > 0;
 
@@ -140,8 +140,8 @@ export const Header: React.FC<HeaderProps> = ({
                 </button>
 
                 {langMenuOpen && (
-                  <div className="absolute right-0 mt-2 w-44 rounded-2xl bg-[#120d22] border border-purple-700/60 shadow-2xl shadow-black/90 py-1.5 z-50">
-                    <div className="px-3 py-1 text-[10px] font-mono uppercase tracking-wider text-zinc-400 border-b border-purple-950/60">
+                  <div className="fixed left-3 right-3 top-[92px] sm:top-auto sm:left-auto sm:right-0 sm:mt-2 sm:w-48 max-w-[calc(100vw-1.5rem)] max-h-[70vh] overflow-y-auto rounded-2xl bg-[#120d22] border border-purple-700/60 shadow-2xl shadow-black/90 py-1.5 z-50">
+                    <div className="px-3 py-1.5 text-[10px] font-mono uppercase tracking-wider text-zinc-400 border-b border-purple-950/60">
                       Language / भाषा
                     </div>
                     {LANGUAGE_OPTIONS.map((opt) => {
@@ -154,15 +154,15 @@ export const Header: React.FC<HeaderProps> = ({
                             onChangeLanguage(opt.code);
                             setLangMenuOpen(false);
                           }}
-                          className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between transition-colors cursor-pointer ${
+                          className={`w-full px-3.5 py-2.5 text-left text-xs flex items-center justify-between transition-colors cursor-pointer ${
                             isSelected
                               ? 'bg-purple-600/30 text-white font-bold'
                               : 'text-zinc-300 hover:bg-purple-950/50 hover:text-white'
                           }`}
                         >
-                          <span>{opt.label}</span>
+                          <span className="truncate">{opt.label}</span>
                           {isSelected && (
-                            <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0 ml-2" />
                           )}
                         </button>
                       );
@@ -186,7 +186,7 @@ export const Header: React.FC<HeaderProps> = ({
 
               {/* Support Button */}
               <a
-                href="https://t.me/Owner_helpbot"
+                href="https://t.me/Premium_MembershipXBot"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 rounded-full bg-emerald-950/50 hover:bg-emerald-900/60 text-emerald-300 hover:text-emerald-200 border border-emerald-700/50 transition-all font-semibold text-[11px] sm:text-xs whitespace-nowrap"
