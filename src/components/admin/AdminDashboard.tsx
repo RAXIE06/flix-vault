@@ -63,7 +63,6 @@ interface AdminDashboardProps {
 const DEFAULT_QR_DRAFTS: UpiQrOption[] = [
   { id: 'qr-1', label: 'Payment QR 1', upiVpa: '', payeeName: 'FlixVault Cinema', qrImageUrl: '', enabled: true },
   { id: 'qr-2', label: 'Payment QR 2', upiVpa: '', payeeName: 'FlixVault Cinema', qrImageUrl: '', enabled: true },
-  { id: 'qr-3', label: 'Payment QR 3', upiVpa: '', payeeName: 'FlixVault Cinema', qrImageUrl: '', enabled: true },
 ];
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -245,7 +244,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleSaveUpiConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const normalizedQrs = qrDrafts.map((q, idx) => ({
+      const normalizedQrs = qrDrafts.slice(0, 2).map((q, idx) => ({
         id: q.id || `qr-${idx + 1}`,
         label: `Payment QR ${idx + 1}`,
         upiVpa: (q.upiVpa || upiVpaDraft).trim(),
@@ -765,11 +764,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <div className="flex items-center gap-2">
                   <QrCode className="w-4 h-4 text-purple-400" />
                   <h3 className="font-bold text-white text-base font-['Outfit']">
-                    UPI &amp; Multiple QR Configuration
+                    UPI &amp; QR Configuration
                   </h3>
                 </div>
                 <span className="px-2.5 py-0.5 rounded text-[10px] font-mono uppercase bg-emerald-950/80 border border-emerald-800/40 text-emerald-300 font-semibold">
-                  FIXED AMOUNT + MULTI-QR
+                  FIXED AMOUNT + DUAL QR
                 </span>
               </div>
 
@@ -804,9 +803,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                 <div className="space-y-3">
                   <div className="text-xs font-bold text-purple-300">
-                    Multiple QR Options
+                    QR Options (Slice &amp; FamPay)
                   </div>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {qrDrafts.map((qrItem, idx) => (
                       <div
                         key={qrItem.id}
