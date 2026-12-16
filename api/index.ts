@@ -1,4 +1,4 @@
-// api/index.ts — Full Backend (MongoDB + Telegram + Gmail IMAP + Manual UTR Verify)
+// api/index.ts — Full Backend (MongoDB + Telegram + Dual Gmail IMAP [Slice & FamPay] + Manual UTR Verify)
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import dotenv from 'dotenv';
@@ -371,7 +371,7 @@ async function generateTelegramInviteLink(
 }
 
 // ============================================================
-// GMAIL IMAP — FamApp + FamPay + Slice Payment Verification
+// GMAIL IMAP — Dual Inbox (Slice + FamApp / FamPay) Payment Verification
 // ============================================================
 interface FamAppParsedAlert {
   isValid: boolean;
@@ -382,6 +382,42 @@ interface FamAppParsedAlert {
   receivedAt?: Date;
   detectionReason?: string;
   provider?: 'famapp' | 'fampay' | 'slice' | 'unknown';
+}
+
+interface GmailAccountConfig {
+  label: string;
+  user: string;
+  appPassword: string;
+  host: string;
+  port: number;
+}
+
+function getGmailAccounts(): GmailAccountConfig[] {
+  const host = process.env.GMAIL_IMAP_HOST || 'imap.gmail.com';
+  const port = parseInt(process.env.GMAIL_IMAP_PORT || '993', 10);
+  const accounts: GmailAccountConfig[] = [];
+
+  if (process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD) {
+    accounts.push({
+      label: 'Primary (Slice/Main)',
+      user: process.env.GMAIL_USER.trim(),
+      appPassword: process.env.GMAIL_APP_PASSWORD.replace(/\s+/g, ''),
+      host,
+      port,
+    });
+  }
+
+  if (process.env.GMAIL_USER_2 && process.env.GMAIL_APP_PASSWORD_2) {
+    accounts.push({
+      label: 'Secondary (FamPay)',
+      user: process.env.GMAIL_USER_2.trim(),
+      appPassword: process.env.GMAIL_APP_PASSWORD_2.replace(/\s+/g, ''),
+      host,
+      port,
+    });
+  }
+
+  return accounts;
 }
 
 function getGmailConfig() {
@@ -395,14 +431,16 @@ function getGmailConfig() {
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
   const verifiedSenders = Array.from(new Set([primary.toLowerCase(), ...additional]));
+  const accounts = getGmailAccounts();
 
   return {
-    user: process.env.GMAIL_USER || '',
-    appPassword: process.env.GMAIL_APP_PASSWORD || '',
+    user: accounts[0]?.user || '',
+    appPassword: accounts[0]?.appPassword || '',
     host: process.env.GMAIL_IMAP_HOST || 'imap.gmail.com',
     port: parseInt(process.env.GMAIL_IMAP_PORT || '993', 10),
     verifiedSender: primary,
     verifiedSenders,
+    accounts,
   };
 }
 
@@ -425,8 +463,7 @@ function isAllowedSender(rawFrom: string, allowedSenders: string[]): boolean {
 }
 
 function isGmailConfigured(): boolean {
-  const c = getGmailConfig();
-  return !!(c.user && c.appPassword);
+  return getGmailAccounts().length > 0;
 }
 
 function parseFamAppEmail(from: string, subject: string, text: string): FamAppParsedAlert {
@@ -518,17 +555,12 @@ function parseFamAppEmail(from: string, subject: string, text: string): FamAppPa
   return result;
 }
 
-async function fetchRecentEmails(limit: number = 25) {
-  const config = getGmailConfig();
-  if (!isGmailConfigured()) {
-    throw new Error('Gmail not configured. Set GMAIL_USER and GMAIL_APP_PASSWORD.');
-  }
-
+async function fetchEmailsFromSingleAccount(acc: GmailAccountConfig, limit: number = 30) {
   const client = new ImapFlow({
-    host: config.host,
-    port: config.port,
+    host: acc.host,
+    port: acc.port,
     secure: true,
-    auth: { user: config.user, pass: config.appPassword },
+    auth: { user: acc.user, pass: acc.appPassword },
     logger: false,
   } as any);
 
@@ -544,6 +576,7 @@ async function fetchRecentEmails(limit: number = 25) {
         try {
           const parsed = await simpleParser((msg as any).source);
           emails.push({
+            account: acc.user,
             from: parsed.from?.text || '',
             subject: parsed.subject || '',
             text: parsed.text || '',
@@ -551,7 +584,7 @@ async function fetchRecentEmails(limit: number = 25) {
             date: parsed.date || new Date(),
             uid: (msg as any).uid,
           });
-        } catch (e) { /* skip bad email */ }
+        } catch { /* skip bad email */ }
       }
     } finally {
       lock.release();
@@ -559,17 +592,33 @@ async function fetchRecentEmails(limit: number = 25) {
     await client.logout();
   } catch (err: any) {
     try { await client.logout(); } catch {}
-    throw err;
+    console.warn(`[IMAP ${acc.user}] Fetch failed:`, err.message);
   }
 
   return emails.reverse();
 }
 
+async function fetchRecentEmails(limit: number = 30) {
+  const accounts = getGmailAccounts();
+  if (accounts.length === 0) {
+    throw new Error('Gmail not configured. Set GMAIL_USER and GMAIL_APP_PASSWORD.');
+  }
+
+  const perAccountLimit = accounts.length > 1 ? Math.max(20, Math.ceil(limit * 0.8)) : limit;
+  const results = await Promise.all(
+    accounts.map((acc) => fetchEmailsFromSingleAccount(acc, perAccountLimit))
+  );
+
+  return results
+    .flat()
+    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+}
+
 async function testGmailImapConnection() {
   const start = Date.now();
-  const config = getGmailConfig();
+  const accounts = getGmailAccounts();
 
-  if (!isGmailConfigured()) {
+  if (accounts.length === 0) {
     return {
       success: false,
       message: 'Gmail not configured. Set GMAIL_USER and GMAIL_APP_PASSWORD.',
@@ -577,34 +626,37 @@ async function testGmailImapConnection() {
     };
   }
 
-  const client = new ImapFlow({
-    host: config.host,
-    port: config.port,
-    secure: true,
-    auth: { user: config.user, pass: config.appPassword },
-    logger: false,
-  } as any);
+  const statuses: string[] = [];
+  let anyConnected = false;
 
-  try {
-    await client.connect();
-    const lock = await client.getMailboxLock('INBOX');
-    const exists = (client.mailbox as any)?.exists || 0;
-    lock.release();
-    await client.logout();
-    return {
-      success: true,
-      message: `Connected to ${config.user}. INBOX has ${exists} messages.`,
-      durationMs: Date.now() - start,
-    };
-  } catch (err: any) {
-    try { await client.logout(); } catch {}
-    return {
-      success: false,
-      message: 'IMAP connection failed',
-      error: err.message,
-      durationMs: Date.now() - start,
-    };
+  for (const acc of accounts) {
+    const client = new ImapFlow({
+      host: acc.host,
+      port: acc.port,
+      secure: true,
+      auth: { user: acc.user, pass: acc.appPassword },
+      logger: false,
+    } as any);
+
+    try {
+      await client.connect();
+      const lock = await client.getMailboxLock('INBOX');
+      const exists = (client.mailbox as any)?.exists || 0;
+      lock.release();
+      await client.logout();
+      anyConnected = true;
+      statuses.push(`${acc.label} (${acc.user}): ${exists} msgs`);
+    } catch (err: any) {
+      try { await client.logout(); } catch {}
+      statuses.push(`${acc.label} (${acc.user}): FAILED (${err.message})`);
+    }
   }
+
+  return {
+    success: anyConnected,
+    message: statuses.join(' | '),
+    durationMs: Date.now() - start,
+  };
 }
 
 // Manual-UTR verification helper: verifies a single 12-digit UTR against alerts + blocks duplicates + flags risk
@@ -903,6 +955,7 @@ app.get('/api/health', async (_req, res) => {
     },
     gmail: {
       configured: isGmailConfigured(),
+      accountsCount: getGmailAccounts().length,
       verifiedSenders: getGmailConfig().verifiedSenders,
     },
     cron: {
@@ -1796,6 +1849,7 @@ app.get('/api/admin/gmail/status', requireAdmin, (_req, res) => {
   const config = getGmailConfig();
   res.json({
     configured: isGmailConfigured(),
+    accountsCount: config.accounts.length,
     user: config.user ? config.user.slice(0, 3) + '***@' + config.user.split('@')[1] : null,
     host: config.host,
     port: config.port,
