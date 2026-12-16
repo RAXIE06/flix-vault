@@ -37,12 +37,31 @@ const PAYMENT_TIMER_SECONDS = 10 * 60;
 const DEFAULT_QR_OPTIONS: UpiQrOption[] = [
   { id: 'qr-1', label: 'Payment QR 1', upiVpa: '', payeeName: 'FlixVault Cinema', enabled: true },
   { id: 'qr-2', label: 'Payment QR 2', upiVpa: '', payeeName: 'FlixVault Cinema', enabled: true },
-  { id: 'qr-3', label: 'Payment QR 3', upiVpa: '', payeeName: 'FlixVault Cinema', enabled: true },
 ];
+
+function sanitizeQrOptions(options: UpiQrOption[] | undefined): UpiQrOption[] {
+  if (!Array.isArray(options) || options.length === 0) return DEFAULT_QR_OPTIONS;
+  const filtered = options
+    .filter((q) => {
+      if (!q || q.enabled === false) return false;
+      const combined = `${q.id || ''} ${q.label || ''}`.toLowerCase();
+      if (combined.includes('qr-3') || combined.includes('qr 3') || combined.includes('bharatpe') || combined.includes('bhim')) {
+        return false;
+      }
+      return true;
+    })
+    .slice(0, 2)
+    .map((q, idx) => ({
+      ...q,
+      label: formatQrLabel(q, idx),
+    }));
+
+  return filtered.length > 0 ? filtered : DEFAULT_QR_OPTIONS;
+}
 
 function formatQrLabel(qr: UpiQrOption, idx: number): string {
   const raw = (qr.label || '').trim();
-  if (!raw || /slice|fampay|bhim/i.test(raw)) {
+  if (!raw || /bharatpe|bhim/i.test(raw)) {
     return `Payment QR ${idx + 1}`;
   }
   return raw;
@@ -163,12 +182,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
           }
           const configuredOptions = settingsRes?.upiConfig?.qrOptions;
           if (Array.isArray(configuredOptions) && configuredOptions.length > 0) {
-            const activeOpts = configuredOptions
-              .filter((q: UpiQrOption) => q.enabled !== false)
-              .map((q: UpiQrOption, idx: number) => ({
-                ...q,
-                label: formatQrLabel(q, idx),
-              }));
+            const activeOpts = sanitizeQrOptions(configuredOptions);
             if (activeOpts.length > 0 && isMounted) {
               setQrOptions(activeOpts);
               initialQrId = activeOpts[0].id;
@@ -183,15 +197,13 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
         if (!isMounted) return;
 
         const createdOrder = res.order;
-        const resolvedOptions =
-          Array.isArray(createdOrder.qrOptions) && createdOrder.qrOptions.length > 0
-            ? createdOrder.qrOptions
-                .filter((q) => q.enabled !== false)
-                .map((q, idx) => ({ ...q, label: formatQrLabel(q, idx) }))
-            : DEFAULT_QR_OPTIONS;
+        const resolvedOptions = sanitizeQrOptions(createdOrder.qrOptions);
 
         setQrOptions(resolvedOptions);
-        const activeId = createdOrder.selectedQrId || resolvedOptions[0]?.id || 'qr-1';
+        const activeId =
+          createdOrder.selectedQrId && resolvedOptions.some((q) => q.id === createdOrder.selectedQrId)
+            ? createdOrder.selectedQrId
+            : resolvedOptions[0]?.id || 'qr-1';
         setSelectedQrId(activeId);
         setOrder(createdOrder);
         saveOrderToLocalStorage(createdOrder);
@@ -240,7 +252,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
   const supportPrefilledMessage = useMemo(() => {
     if (!order) return '';
     return [
-      `Hello Support (@Owner_helpbot),`,
+      `Hello Support (@Premium_MembershipXBot),`,
       `Order ID: ${order.orderId}`,
       `Movie: ${order.movieTitle}`,
       `Amount: ₹${Number(order.payableAmount || 0).toFixed(2)}`,
@@ -399,7 +411,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
           </button>
 
           <a
-            href="https://t.me/Owner_helpbot"
+            href="https://t.me/Premium_MembershipXBot"
             target="_blank"
             rel="noopener noreferrer"
             className="py-2 px-3 rounded-xl bg-emerald-950/50 hover:bg-emerald-900/60 border border-emerald-700/50 text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors"
@@ -577,7 +589,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                   </div>
                 </div>
 
-                {/* Neutral QR Option Selector */}
+                {/* QR Option Selector (2 QRs) */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-mono uppercase tracking-wider text-purple-300">
@@ -585,7 +597,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                     </span>
                     <span className="text-[10px] text-purple-300/80">{t.anyUpiHint}</span>
                   </div>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-2 gap-2">
                     {qrOptions.map((qr, idx) => {
                       const isSelected = qr.id === selectedQrId;
                       return (
